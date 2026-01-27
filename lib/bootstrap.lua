@@ -46,8 +46,15 @@ local function get_compiler_version(path, version_flag)
     if not output then return nil end
     
     -- Try to extract version number
-    local version = output:match("(%d+%.%d+%.%d+)") or 
-                    output:match("(%d+%.%d+)") or
+    -- Handle various formats:
+    --   GCC: "gcc (GCC) 11.4.0"
+    --   Clang: "clang version 14.0.0"
+    --   MIPSpro: "MIPSpro Compilers: Version 7.4.4m"
+    local version = output:match("Version%s+(%d+%.%d+%.%d+[%w]*)") or  -- MIPSpro format
+                    output:match("version%s+(%d+%.%d+%.%d+)") or        -- Clang format
+                    output:match("%(GCC%)%s+(%d+%.%d+%.%d+)") or        -- GCC format
+                    output:match("(%d+%.%d+%.%d+)") or                  -- Generic x.y.z
+                    output:match("(%d+%.%d+)") or                       -- Generic x.y
                     "unknown"
     
     return {
