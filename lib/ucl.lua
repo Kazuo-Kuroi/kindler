@@ -238,7 +238,7 @@ local function parse_object(L)
         local out = {}
         while true do
           local cc = lex_peek(L)
-          if not cc or cc:match("[%s:%,%]%}]") then break end
+          if not cc or cc:match("[%s:%,%]%}%{]") then break end
           out[#out+1] = lex_next(L)
         end
         key = table.concat(out)
@@ -253,19 +253,29 @@ local function parse_object(L)
 
     skip_ws_and_comments(L)
     local sep = lex_peek(L)
-    if sep == ':' or sep == '=' then
-      lex_next(L)
+    
+    -- Check for block syntax: key { ... } without = or :
+    if sep == '{' then
+      lex_next(L)  -- consume '{'
+      local nested_obj, err = parse_object(L)
+      if not nested_obj then return nil, err end
+      obj[key] = nested_obj
     else
-      return nil, lex_error(L, "expected ':' or '=' after key")
-    end
+      -- Traditional key-value with separator
+      if sep == ':' or sep == '=' then
+        lex_next(L)
+      else
+        return nil, lex_error(L, "expected ':', '=', or '{' after key")
+      end
 
-    skip_ws_and_comments(L)
-    local val, err = parse_value(L)
-    if err then return nil, err end
-    if val == nil then
-      obj[key] = M._NULL
-    else
-      obj[key] = val
+      skip_ws_and_comments(L)
+      local val, err = parse_value(L)
+      if err then return nil, err end
+      if val == nil then
+        obj[key] = M._NULL
+      else
+        obj[key] = val
+      end
     end
 
     skip_ws_and_comments(L)
@@ -329,15 +339,62 @@ function M.parse(str)
   if type(str) ~= "string" then return false, "expected string" end
   local L = lexer_new(str)
   skip_ws_and_comments(L)
+  
+  -- Check if we have content
   local c = lex_peek(L)
   if not c then return false, "empty input" end
-  local ok, err = parse_value(L)
-  if err then return false, err end
-  skip_ws_and_comments(L)
-  if lex_peek(L) then
-    return false, lex_error(L, "trailing garbage")
+  
+  -- If it starts with '{' or '[', parse as single value
+  if c == '{' or c == '[' then
+    local ok, err = parse_value(L)
+    if err then return false, err end
+    skip_ws_and_comments(L)
+    if lex_peek(L) then
+      return false, lex_error(L, "trailing garbage")
+    end
+    return true, ok
   end
-  return true, ok
+  
+  -- Otherwise, parse as implicit root object (multiple top-level sections)
+  -- This is "nginx-style" UCL where:
+  --   project { }
+  --   build { }
+  -- is equivalent to:
+  --   { project = { }, build = { } }
+  
+  local root = {}
+  
+  while true do
+    skip_ws_and_comments(L)
+    if not lex_peek(L) then break end  -- EOF
+    
+    -- Expect: identifier { }
+    local key, err = read_identifier(L)
+    if not key then
+      return false, err
+    end
+    
+    skip_ws_and_comments(L)
+    if lex_peek(L) ~= '{' then
+      return false, lex_error(L, "expected '{' after section name '" .. key .. "'")
+    end
+    
+    lex_next(L)  -- consume '{'
+    local value, err = parse_object(L)
+    if not value then
+      return false, err
+    end
+    
+    root[key] = value
+    
+    skip_ws_and_comments(L)
+    -- Optional semicolon after section
+    if lex_peek(L) == ';' then
+      lex_next(L)
+    end
+  end
+  
+  return true, root
 end
 
 function M.parse_file(path)

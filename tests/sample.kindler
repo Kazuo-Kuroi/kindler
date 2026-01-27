@@ -1,0 +1,33 @@
+project {
+    name = "testapp";
+    lang = "c99";
+    version = "1.0.0";
+    description = "A test application";
+    export-default = "make";
+}
+
+dependencies {
+    requires = ["zlib", "pthread"];
+    prefer = "static";
+}
+
+build {
+    sources = ["main.c", "util.c"];
+    output = "testapp";
+    type = "executable";
+}
+
+config {
+    debug {
+        cflags = ["-g", "-O0"];
+        defines = ["DEBUG"];
+    };
+    release {
+        cflags = ["-O2"];
+        defines = ["NDEBUG"];
+    };
+}
+
+install {
+    prefix = "/usr/local";
+}
