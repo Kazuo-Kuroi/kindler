@@ -29,18 +29,7 @@ IRIX, Linux, BSD, and Solaris systems.
 $ ./kindler.lua bootstrap
 
 # Create a project
-$ cat > project.ucl <<EOF
-project {
-    name = "hello";
-    lang = "c99";
-    export-default = "make";
-}
-build {
-    sources = ["hello.c"];
-    output = "hello";
-    type = "executable";
-}
-EOF
+
 
 # Generate build files
 $ ./kindler.lua generate
