@@ -21,7 +21,7 @@ IRIX, Linux, BSD, and Solaris systems.
 - Lua 5.1+ (5.1, 5.2, 5.3, or 5.4)
 - POSIX shell and utilities
 - Make or Ninja (for building)
-- pkg-config/pkgconf (recommended)
+- pkgconf 0.9.6 and up (pkg-config not supported)
 
 ## Quick Start
 
