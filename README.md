@@ -14,17 +14,10 @@ Kindler generates Makefiles and Ninja files from simple project descriptions, le
 
 ## Requirements
 
-<<<<<<< HEAD
 * Lua 5.1+ (5.1, 5.2, 5.3, or 5.4)
 * POSIX shell and utilities (`sh`, `uname`, `mkdir`, `test`)
 * Make or Ninja (for building generated files)
 * pkgconf 0.9.6+ (recommended for dependency detection)
-=======
-- Lua 5.1+ (5.1, 5.2, 5.3, or 5.4)
-- POSIX shell and utilities
-- Make or Ninja (for building)
-- pkgconf 0.9.6 and up (pkg-config not supported)
-
 ## Quick Start
 
 ### 1. Bootstrap Your System
