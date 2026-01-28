@@ -24,13 +24,10 @@ Kindler generates Makefiles and Ninja files from simple project descriptions, le
 - POSIX shell and utilities
 - Make or Ninja (for building)
 - pkgconf 0.9.6 and up (pkg-config not supported)
->>>>>>> refs/remotes/origin/main
 
 ## Quick Start
 
 ### 1. Bootstrap Your System
-
-<<<<<<< HEAD
 Kindler needs to detect your OS and compilers once per machine:
 
 ```bash
