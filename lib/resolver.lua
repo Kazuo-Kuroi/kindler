@@ -1,39 +1,45 @@
 -- lib/resolver.lua
--- Dependency resolution using pkgconf and OS hints
+-- Dependency resolution using pkgconf and OS hints (WITH DIAGNOSTICS)
 
-local util = require("lib.util")
+local diag = require("lib.diagnostics")
 local M = {}
 
 -- Minimum required pkgconf version
 local MIN_PKGCONF_VERSION = "0.9.6"
+
+-- Execute a shell command and return output
+local function exec(cmd)
+    local handle = io.popen(cmd .. " 2>/dev/null")
+    if not handle then return nil end
+    local result = handle:read("*a")
+    handle:close()
+    return result and result:gsub("%s+$", "") or nil
+end
 
 -- Check for pkgconf availability and version
 local function check_pkgconf()
     -- Check if PKG_CONFIG env var is set (legacy)
     local pkg_config_env = os.getenv("PKG_CONFIG")
     if pkg_config_env and pkg_config_env:match("pkg%-config") then
-        util.warn("PKG_CONFIG is set to pkg-config, which is in maintenance mode")
-        util.warn("Kindler requires pkgconf >= " .. MIN_PKGCONF_VERSION)
-        util.warn("Please install pkgconf and unset PKG_CONFIG, or set PKG_CONFIG=pkgconf")
+        diag.warn("W408", "PKG_CONFIG=" .. pkg_config_env)
         return nil
     end
     
     -- Look for pkgconf
-    local pkgconf = util.exec("which pkgconf 2>/dev/null")
+    local pkgconf = exec("which pkgconf 2>/dev/null")
     if not pkgconf then
         return nil
     end
     
     -- Check version
-    local version_output = util.exec("pkgconf --version 2>/dev/null")
+    local version_output = exec("pkgconf --version 2>/dev/null")
     if not version_output then
-        util.warn("pkgconf found but couldn't determine version")
+        diag.warn("W306", "pkgconf found but couldn't determine version")
         return pkgconf
     end
     
     local version = version_output:match("(%d+%.%d+%.%d+)") or version_output:match("(%d+%.%d+)")
     if version then
-        -- Simple version check (assumes x.y.z format)
         local function version_to_number(v)
             local parts = {}
             for num in v:gmatch("%d+") do
@@ -43,7 +49,7 @@ local function check_pkgconf()
         end
         
         if version_to_number(version) < version_to_number(MIN_PKGCONF_VERSION) then
-            util.warn("pkgconf version " .. version .. " found, but " .. MIN_PKGCONF_VERSION .. " or higher is required")
+            diag.warn("W306", "pkgconf version " .. version .. " found, but " .. MIN_PKGCONF_VERSION .. " or higher required")
             return nil
         end
     end
@@ -59,6 +65,9 @@ local function get_pkgconf()
     if not PKGCONF_CHECKED then
         PKGCONF_PATH = check_pkgconf()
         PKGCONF_CHECKED = true
+        if not PKGCONF_PATH then
+            diag.warn("W306")
+        end
     end
     return PKGCONF_PATH
 end
@@ -121,22 +130,22 @@ local function find_via_pkgconf(lib_name, prefer)
     end
     
     -- Check if library exists in pkgconf
-    local check = util.exec(pkgconf .. " --exists " .. lib_name .. " 2>/dev/null && echo yes")
+    local check = exec(pkgconf .. " --exists " .. lib_name .. " 2>/dev/null && echo yes")
     if check ~= "yes" then
         return nil, "not found in pkgconf"
     end
     
     -- Get version
-    local version = util.exec(pkgconf .. " --modversion " .. lib_name .. " 2>/dev/null") or "unknown"
+    local version = exec(pkgconf .. " --modversion " .. lib_name .. " 2>/dev/null") or "unknown"
     
     -- Get flags based on preference
-    local cflags = util.exec(pkgconf .. " --cflags " .. lib_name .. " 2>/dev/null") or ""
+    local cflags = exec(pkgconf .. " --cflags " .. lib_name .. " 2>/dev/null") or ""
     local libs
     
     if prefer == "static" then
-        libs = util.exec(pkgconf .. " --libs --static " .. lib_name .. " 2>/dev/null") or ""
+        libs = exec(pkgconf .. " --libs --static " .. lib_name .. " 2>/dev/null") or ""
     else
-        libs = util.exec(pkgconf .. " --libs " .. lib_name .. " 2>/dev/null") or ""
+        libs = exec(pkgconf .. " --libs " .. lib_name .. " 2>/dev/null") or ""
     end
     
     return {
@@ -162,7 +171,7 @@ local function find_via_hints(lib_name, os_hints, prefer)
     -- Determine which type to use
     local lib_type = prefer
     if prefer == "any" then
-        lib_type = "shared"  -- Default to shared if "any"
+        lib_type = "shared"
     end
     
     local lib_files = mapping[lib_type] or mapping.shared or mapping.static
@@ -178,7 +187,9 @@ local function find_via_hints(lib_name, os_hints, prefer)
         local found = false
         for _, search_path in ipairs(search_paths) do
             local full_path = search_path .. "/" .. lib_file
-            if util.file_exists(full_path) then
+            local f = io.open(full_path, "r")
+            if f then
+                f:close()
                 table.insert(found_paths, full_path)
                 found = true
                 break
@@ -186,7 +197,7 @@ local function find_via_hints(lib_name, os_hints, prefer)
         end
         
         if not found then
-            util.warn("library file not found: " .. lib_file)
+            -- Don't warn here, will be handled at higher level
         end
     end
     
@@ -219,7 +230,7 @@ local function find_generic(lib_name, os_hints, prefer)
     end
     if prefer == "shared" or prefer == "any" then
         table.insert(extensions, ".so")
-        table.insert(extensions, ".dylib")  -- macOS (future)
+        table.insert(extensions, ".dylib")
     end
     
     -- Search for lib<name><ext>
@@ -228,7 +239,9 @@ local function find_generic(lib_name, os_hints, prefer)
             local filename = "lib" .. lib_name .. ext
             local full_path = search_path .. "/" .. filename
             
-            if util.file_exists(full_path) then
+            local f = io.open(full_path, "r")
+            if f then
+                f:close()
                 return {
                     name = lib_name,
                     version = "unknown",
@@ -249,12 +262,12 @@ end
 function M.resolve_dependency(dep_string, os_hints, prefer)
     local dep, err = parse_dependency(dep_string)
     if not dep then
-        return nil, err
+        diag.error("E404", err)
     end
     
     prefer = prefer or "any"
     
-    util.info("Resolving: " .. dep.name .. (dep.version and (" " .. dep.op .. " " .. dep.version) or ""))
+    diag.info("Resolving: " .. dep.name .. (dep.version and (" " .. dep.op .. " " .. dep.version) or ""))
     
     -- Try pkgconf first
     local result, err1 = find_via_pkgconf(dep.name, prefer)
@@ -266,25 +279,25 @@ function M.resolve_dependency(dep_string, os_hints, prefer)
     
     -- If still not found, try generic search
     if not result then
+        diag.warn("W404", "library: " .. dep.name)
         result, err1 = find_generic(dep.name, os_hints, prefer)
     end
     
     if not result then
-        util.warn("dependency not found: " .. dep.name)
-        util.warn("  Tried: pkgconf, OS hints, generic search")
-        return nil, "not found"
+        diag.error("E404", "library: " .. dep.name)
     end
     
     -- Check version constraint if specified
     if dep.version and result.version ~= "unknown" then
         if not version_compare(result.version, dep.op, dep.version) then
-            util.warn(string.format("version mismatch: found %s %s, need %s %s",
+            diag.error("E405", string.format("%s: found %s, need %s %s",
                 dep.name, result.version, dep.op, dep.version))
-            return nil, "version mismatch"
         end
+    elseif dep.version and result.version == "unknown" then
+        diag.warn("W402", "library: " .. dep.name)
     end
     
-    util.info("  Found: " .. result.found_via .. 
+    diag.info("  Found: " .. result.found_via .. 
               (result.version ~= "unknown" and (" (v" .. result.version .. ")") or ""))
     
     return result
@@ -294,31 +307,26 @@ end
 function M.resolve_dependencies(project, os_hints)
     local deps = project.dependencies
     if not deps or not deps.requires then
-        return {}  -- No dependencies
+        return {}
     end
     
     local prefer = deps.prefer or "any"
     local resolved = {}
     local failed = {}
     
-    util.info("\n=== Resolving Dependencies ===")
+    diag.info("\n=== Resolving Dependencies ===")
     
     for _, dep_string in ipairs(deps.requires) do
-        local result, err = M.resolve_dependency(dep_string, os_hints, prefer)
-        if result then
+        local ok, result = pcall(M.resolve_dependency, dep_string, os_hints, prefer)
+        if ok and result then
             table.insert(resolved, result)
         else
-            table.insert(failed, {name = dep_string, error = err})
+            table.insert(failed, {name = dep_string, error = tostring(result)})
         end
     end
     
-    -- Report failures
-    if #failed > 0 then
-        util.warn("\nFailed to resolve " .. #failed .. " dependencies:")
-        for _, fail in ipairs(failed) do
-            util.warn("  - " .. fail.name .. ": " .. fail.error)
-        end
-    end
+    -- If any failed, we've already errored out, so this won't be reached
+    -- unless we change error handling
     
     -- Apply link order if specified
     if deps["link-order"] then

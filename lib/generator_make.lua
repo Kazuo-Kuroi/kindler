@@ -1,13 +1,12 @@
 -- lib/generator_make.lua
--- POSIX Make generator
+-- POSIX Make generator (WITH DIAGNOSTICS)
 
-local util = require("lib.util")
+local diag = require("lib.diagnostics")
 local resolver = require("lib.resolver")
 local M = {}
 
 -- Escape special characters for Make
 local function make_escape(str)
-    -- Escape $, #, and spaces
     str = str:gsub("%$", "$$")
     str = str:gsub("#", "\\#")
     return str
@@ -17,7 +16,6 @@ end
 local function build_objects(sources)
     local objects = {}
     for _, src in ipairs(sources) do
-        -- Replace extension with .o
         local obj = src:gsub("%.c$", ".o")
                        :gsub("%.cpp$", ".o")
                        :gsub("%.cc$", ".o")
@@ -34,7 +32,7 @@ local function get_libdir(os_hints, abi)
         local abi_libdir_key = abi .. ".libloc"
         local abi_libdir = os_hints[abi_libdir_key]
         if abi_libdir then
-            return abi_libdir:match("([^/]+)$")  -- Get last component (e.g., lib32)
+            return abi_libdir:match("([^/]+)$")
         end
     end
     
@@ -62,7 +60,7 @@ function M.generate(project, compiler, compiler_name, cache_data, config_name)
     local config = project.config[config_name]
     
     if not config then
-        return nil, "configuration '" .. config_name .. "' not found"
+        diag.error("E406", "configuration '" .. config_name .. "' not found")
     end
     
     -- Header
@@ -74,17 +72,14 @@ function M.generate(project, compiler, compiler_name, cache_data, config_name)
     add()
     
     -- Get language driver and flags
-    local driver, lang_flags = require("lib.project").get_language_driver(project, compiler)
-    if not driver then
-        return nil, lang_flags  -- Error message
-    end
+    local project_lib = require("lib.project")
+    local driver, lang_flags = project_lib.get_language_driver(project, compiler)
     
     -- Build compiler command
     local cc_path = compiler.path
     
-    -- For compilers like MIPSpro that use different binaries, find the right one
+    -- For compilers like MIPSpro that use different binaries
     if driver ~= cc_path:match("([^/]+)$") then
-        -- Search for the driver in compiler.drivers
         for _, driver_path in ipairs(compiler.drivers or {}) do
             if driver_path:match("([^/]+)$") == driver then
                 cc_path = driver_path
@@ -101,7 +96,7 @@ function M.generate(project, compiler, compiler_name, cache_data, config_name)
     -- Build CFLAGS
     local cflags_parts = {}
     
-    -- Language-specific flags (e.g., -std=c99 for GCC)
+    -- Language-specific flags
     if lang_flags and lang_flags ~= "" then
         table.insert(cflags_parts, lang_flags)
     end
@@ -121,6 +116,13 @@ function M.generate(project, compiler, compiler_name, cache_data, config_name)
     -- Include directories
     if project.build.includes then
         for _, inc in ipairs(project.build.includes) do
+            -- Check if directory exists
+            local f = io.open(inc, "r")
+            if not f then
+                diag.warn("E402", "directory: " .. inc)
+            else
+                f:close()
+            end
             table.insert(cflags_parts, "-I" .. inc)
         end
     end
@@ -284,9 +286,16 @@ end
 function M.write(makefile_content, filename)
     filename = filename or "Makefile"
     
-    local f, err = io.open(filename, "w")
+    -- Check if file exists
+    local f = io.open(filename, "r")
+    if f then
+        f:close()
+        diag.warn("W406", "file: " .. filename)
+    end
+    
+    f, err = io.open(filename, "w")
     if not f then
-        return nil, "failed to write " .. filename .. ": " .. tostring(err)
+        diag.error("E403", "cannot write: " .. filename)
     end
     
     f:write(makefile_content)

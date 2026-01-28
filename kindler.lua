@@ -1,19 +1,19 @@
 #!/usr/bin/env lua
 -- kindler.lua
--- Main entry point for Kindler build system
+-- Main entry point for Kindler build system (WITH DIAGNOSTICS)
 
 -- Get kindler directory
 local function get_kindler_dir()
     -- Method 1: Use debug info to find script location
     local info = debug.getinfo(1, "S")
     if info and info.source then
-        local script_path = info.source:sub(2)  -- Remove '@' prefix
+        local script_path = info.source:sub(2)
         
         -- Try to resolve symlinks (different commands for different OSes)
         local readlink_cmds = {
-            "readlink -f '%s' 2>/dev/null",      -- GNU coreutils
-            "realpath '%s' 2>/dev/null",         -- BSD/recent GNU
-            "greadlink -f '%s' 2>/dev/null",     -- macOS with GNU coreutils
+            "readlink -f '%s' 2>/dev/null",
+            "realpath '%s' 2>/dev/null",
+            "greadlink -f '%s' 2>/dev/null",
         }
         
         for _, cmd_template in ipairs(readlink_cmds) do
@@ -29,11 +29,9 @@ local function get_kindler_dir()
             end
         end
         
-        -- Extract directory from path
         local dir = script_path:match("^(.+)/[^/]+$")
         if dir then
-            -- Verify lib exists at this location
-            local test = io.open(dir .. "/lib/util.lua", "r")
+            local test = io.open(dir .. "/lib/diagnostics.lua", "r")
             if test then
                 test:close()
                 return dir
@@ -42,27 +40,25 @@ local function get_kindler_dir()
     end
     
     -- Method 2: Check current directory
-    local test = io.open("./lib/util.lua", "r")
+    local test = io.open("./lib/diagnostics.lua", "r")
     if test then
         test:close()
         return "."
     end
     
-    -- Method 3: Check if we're one level deep (e.g., running from tests/)
-    test = io.open("../lib/util.lua", "r")
+    -- Method 3: Check parent directory
+    test = io.open("../lib/diagnostics.lua", "r")
     if test then
         test:close()
         return ".."
     end
     
-    -- Failed to find installation
+    -- Failed
     io.stderr:write("Error: Cannot locate Kindler installation\n")
-    io.stderr:write("Searched for lib/util.lua in:\n")
+    io.stderr:write("Searched for lib/diagnostics.lua in:\n")
     io.stderr:write("  - Script directory\n")
     io.stderr:write("  - Current directory (.)\n")
     io.stderr:write("  - Parent directory (..)\n")
-    io.stderr:write("\nMake sure you're running kindler.lua from its installation directory,\n")
-    io.stderr:write("or that it's properly symlinked.\n")
     os.exit(1)
 end
 
@@ -71,7 +67,7 @@ local KINDLER_DIR = get_kindler_dir()
 -- Set up package path
 package.path = KINDLER_DIR .. "/?.lua;" .. package.path
 
-local util = require("lib.util")
+local diag = require("lib.diagnostics")
 local cache_lib = require("lib.cache")
 local bootstrap = require("lib.bootstrap")
 local project_lib = require("lib.project")
@@ -82,8 +78,13 @@ local VERSION = "0.1.0-dev"
 -- Get cache path
 local function get_cache_path()
     local home = os.getenv("HOME") or "."
-    local hostname = util.exec("hostname") or "localhost"
-    hostname = hostname:gsub("[^%w%-]", "_")  -- sanitize
+    local handle = io.popen("hostname 2>/dev/null")
+    local hostname = "localhost"
+    if handle then
+        hostname = handle:read("*l") or "localhost"
+        handle:close()
+    end
+    hostname = hostname:gsub("[^%w%-]", "_")
     return home .. "/.config/kindler/cache/" .. hostname .. ".lua"
 end
 
@@ -92,12 +93,12 @@ local function load_cache()
     local cache_path = get_cache_path()
     
     if not cache_lib.is_valid(cache_path) then
-        util.fatal("No valid cache found. Run 'kindler bootstrap' first.")
+        diag.error("E301")
     end
     
     local cache_data, err = cache_lib.read(cache_path)
     if not cache_data then
-        util.fatal("Failed to read cache: " .. tostring(err))
+        diag.error("E302", tostring(err))
     end
     
     return cache_data
@@ -107,16 +108,31 @@ end
 local function detect_build_tools()
     local tools = {}
     
-    if util.exec("which make 2>/dev/null") then
-        tools.make = true
+    local handle = io.popen("which make 2>/dev/null")
+    if handle then
+        local result = handle:read("*l")
+        handle:close()
+        if result and result ~= "" then
+            tools.make = true
+        end
     end
     
-    if util.exec("which gmake 2>/dev/null") then
-        tools.gmake = true
+    handle = io.popen("which gmake 2>/dev/null")
+    if handle then
+        local result = handle:read("*l")
+        handle:close()
+        if result and result ~= "" then
+            tools.gmake = true
+        end
     end
     
-    if util.exec("which ninja 2>/dev/null") then
-        tools.ninja = true
+    handle = io.popen("which ninja 2>/dev/null")
+    if handle then
+        local result = handle:read("*l")
+        handle:close()
+        if result and result ~= "" then
+            tools.ninja = true
+        end
     end
     
     return tools
@@ -127,15 +143,14 @@ local function select_build_tool(project, available_tools, cli_override)
     -- CLI override takes precedence
     if cli_override then
         if cli_override == "any" then
-            -- Auto-detect: prefer ninja > gmake > make
             if available_tools.ninja then return "ninja" end
             if available_tools.gmake then return "gmake" end
             if available_tools.make then return "make" end
-            return nil, "no build tools available (make, gmake, or ninja)"
+            diag.error("E307")
         end
         
         if not available_tools[cli_override] then
-            util.warn("requested build tool '" .. cli_override .. "' not available, falling back")
+            diag.warn("W305", "requested: " .. cli_override)
         else
             return cli_override
         end
@@ -145,11 +160,10 @@ local function select_build_tool(project, available_tools, cli_override)
     local export_default = project.project["export-default"]
     
     if export_default == "any" then
-        -- Auto-detect: prefer ninja > gmake > make
         if available_tools.ninja then return "ninja" end
         if available_tools.gmake then return "gmake" end
         if available_tools.make then return "make" end
-        return nil, "no build tools available (make, gmake, or ninja)"
+        diag.error("E307")
     end
     
     -- Specific tool requested
@@ -158,12 +172,12 @@ local function select_build_tool(project, available_tools, cli_override)
     end
     
     -- Requested tool not available, fall back
-    util.warn("project requests '" .. export_default .. "' but it's not available")
+    diag.warn("W305", "requested: " .. export_default)
     if available_tools.make then return "make" end
     if available_tools.gmake then return "gmake" end
     if available_tools.ninja then return "ninja" end
     
-    return nil, "no build tools available"
+    diag.error("E307")
 end
 
 -- Command: bootstrap
@@ -188,28 +202,28 @@ local function cmd_bootstrap(args)
     
     -- Check if cache already exists
     if not force and cache_lib.is_valid(cache_path) then
-        util.info("Cache already exists and is valid: " .. cache_path)
-        util.info("Use --force to re-bootstrap")
+        diag.info("Cache already exists and is valid: " .. cache_path)
+        diag.info("Use --force to re-bootstrap")
         os.exit(0)
     end
     
     if not interactive then
-        util.fatal("Non-interactive bootstrap not yet implemented")
+        diag.fatal("Non-interactive bootstrap not yet implemented")
     end
     
     -- Run interactive bootstrap
     local cache_data = bootstrap.bootstrap_interactive(KINDLER_DIR)
     
     -- Write cache
-    util.info("\nWriting cache to: " .. cache_path)
+    diag.info("\nWriting cache to: " .. cache_path)
     local ok, err = cache_lib.write(cache_path, cache_data)
     if not ok then
-        util.fatal("Failed to write cache: " .. tostring(err))
+        diag.error("E302", "write failed: " .. tostring(err))
     end
     
-    util.info("Bootstrap complete!")
-    util.info("\nCache written: " .. cache_path)
-    util.info("Default compiler: " .. cache_data.default_compiler)
+    diag.info("Bootstrap complete!")
+    diag.info("\nCache written: " .. cache_path)
+    diag.info("Default compiler: " .. cache_data.default_compiler)
 end
 
 -- Command: info
@@ -217,36 +231,35 @@ local function cmd_info()
     local cache_path = get_cache_path()
     
     if not cache_lib.is_valid(cache_path) then
-        util.info("No valid cache found. Run 'kindler bootstrap' first.")
-        os.exit(1)
+        diag.error("E301")
     end
     
     local cache_data, err = cache_lib.read(cache_path)
     if not cache_data then
-        util.fatal("Failed to read cache: " .. tostring(err))
+        diag.error("E302", tostring(err))
     end
     
-    util.info("=== Kindler System Info ===")
-    util.info("\nCache: " .. cache_path)
-    util.info("Generated: " .. os.date("%Y-%m-%d %H:%M:%S", cache_data.timestamp))
-    util.info("\nOperating System:")
-    util.info("  Name: " .. cache_data.os.name)
-    util.info("  Version: " .. cache_data.os.version)
-    util.info("  Architecture: " .. cache_data.os.arch)
+    diag.info("=== Kindler System Info ===")
+    diag.info("\nCache: " .. cache_path)
+    diag.info("Generated: " .. os.date("%Y-%m-%d %H:%M:%S", cache_data.timestamp))
+    diag.info("\nOperating System:")
+    diag.info("  Name: " .. cache_data.os.name)
+    diag.info("  Version: " .. cache_data.os.version)
+    diag.info("  Architecture: " .. cache_data.os.arch)
     
-    util.info("\nCompilers:")
+    diag.info("\nCompilers:")
     for name, info in pairs(cache_data.compilers) do
         local default_marker = (name == cache_data.default_compiler) and " (default)" or ""
-        util.info("  " .. name .. " " .. info.version .. default_marker)
-        util.info("    Path: " .. info.path)
+        diag.info("  " .. name .. " " .. info.version .. default_marker)
+        diag.info("    Path: " .. info.path)
     end
     
     -- Show available build tools
-    util.info("\nAvailable Build Tools:")
+    diag.info("\nAvailable Build Tools:")
     local tools = detect_build_tools()
     for tool, available in pairs(tools) do
         if available then
-            util.info("  * " .. tool)
+            diag.info("  * " .. tool)
         end
     end
 end
@@ -281,7 +294,7 @@ local function cmd_generate(args)
         elseif arg:match("^%-%-target=") then
             target_override = arg:match("^%-%-target=(.+)$")
         else
-            util.fatal("unknown option: " .. arg)
+            diag.fatal("unknown option: " .. arg)
         end
         
         i = i + 1
@@ -291,30 +304,21 @@ local function cmd_generate(args)
     local cache_data = load_cache()
     
     -- Load project
-    util.info("=== Kindler Generate ===\n")
-    local project, err = project_lib.load(project_file, cache_data)
-    if not project then
-        util.fatal(err)
-    end
+    diag.info("=== Kindler Generate ===\n")
+    local project = project_lib.load(project_file, cache_data)
     
     -- Get compiler
     local compiler, compiler_name = project_lib.get_compiler(project, cache_data)
-    if not compiler then
-        util.fatal(compiler_name)
-    end
     
-    util.info("Selected compiler: " .. compiler_name)
+    diag.info("Selected compiler: " .. compiler_name)
     
     -- Detect available build tools
     local available_tools = detect_build_tools()
     
     -- Select build tool
-    local build_tool, err = select_build_tool(project, available_tools, target_override)
-    if not build_tool then
-        util.fatal(err)
-    end
+    local build_tool = select_build_tool(project, available_tools, target_override)
     
-    util.info("Target build system: " .. build_tool)
+    diag.info("Target build system: " .. build_tool)
     
     -- Determine which configs to generate
     local configs_to_generate = {}
@@ -328,50 +332,41 @@ local function cmd_generate(args)
     
     -- Generate for each config
     for _, cfg in ipairs(configs_to_generate) do
-        util.info("\nGenerating: " .. cfg .. " configuration")
+        diag.info("\nGenerating: " .. cfg .. " configuration")
         
         local output_content, err
         local output_filename
         
         if build_tool == "make" then
-            output_content, err = generator_make.generate(project, compiler, compiler_name, cache_data, cfg)
+            output_content = generator_make.generate(project, compiler, compiler_name, cache_data, cfg)
             if all_configs then
                 output_filename = "Makefile." .. cfg
             else
                 output_filename = "Makefile"
             end
         elseif build_tool == "gmake" then
-            -- TODO: implement GNU Make generator
-            util.fatal("GNU Make generator not yet implemented")
+            diag.fatal("GNU Make generator not yet implemented")
         elseif build_tool == "ninja" then
-            -- TODO: implement Ninja generator
-            util.fatal("Ninja generator not yet implemented")
+            diag.fatal("Ninja generator not yet implemented")
         else
-            util.fatal("unknown build tool: " .. build_tool)
-        end
-        
-        if not output_content then
-            util.fatal("generation failed: " .. tostring(err))
+            diag.fatal("unknown build tool: " .. build_tool)
         end
         
         -- Write output
-        local filename, err = generator_make.write(output_content, output_filename)
-        if not filename then
-            util.fatal("failed to write output: " .. tostring(err))
-        end
+        local filename = generator_make.write(output_content, output_filename)
         
-        util.info("Generated: " .. filename)
+        diag.info("Generated: " .. filename)
     end
     
-    util.info("\nGeneration complete")
-    util.info("\nTo build, run:")
+    diag.info("\nGeneration complete")
+    diag.info("\nTo build, run:")
     if build_tool == "ninja" then
-        util.info("  ninja")
+        diag.info("  ninja")
     else
         if all_configs then
-            util.info("  make -f Makefile.release")
+            diag.info("  make -f Makefile.release")
         else
-            util.info("  make")
+            diag.info("  make")
         end
     end
 end
@@ -414,7 +409,7 @@ local function main(args)
     elseif command == "help" or command == "--help" or command == "-h" then
         cmd_help()
     else
-        util.fatal("Unknown command: " .. command .. "\nRun 'kindler help' for usage")
+        diag.fatal("Unknown command: " .. command .. "\nRun 'kindler help' for usage")
     end
 end
 

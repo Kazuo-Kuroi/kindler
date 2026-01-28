@@ -1,8 +1,8 @@
 -- lib/project.lua
--- Project file loader, parser, and validator
+-- Project file loader, parser, and validator (WITH DIAGNOSTICS)
 
 local ucl = require("lib.ucl")
-local util = require("lib.util")
+local diag = require("lib.diagnostics")
 local M = {}
 
 -- Default values for optional fields
@@ -51,53 +51,80 @@ end
 
 -- Validate required fields
 local function validate_project(proj)
-    local errors = {}
-    
     -- Check project section exists
     if not proj.project then
-        table.insert(errors, "missing required section: project")
-        return errors
+        diag.error("E105")
     end
     
     -- Check project.name
     if not proj.project.name or proj.project.name == "" then
-        table.insert(errors, "project.name is required and must be non-empty")
+        diag.error("E107")
     end
     
     -- Check project.lang
     if not proj.project.lang or proj.project.lang == "" then
-        table.insert(errors, "project.lang is required and must be non-empty")
+        diag.error("E108")
+    end
+    
+    -- Validate language
+    local valid_langs = {
+        ["c89"] = true, ["ansi-c"] = true, ["c99"] = true, ["c11"] = true, ["c17"] = true,
+        ["c++98"] = true, ["c++03"] = true, ["c++11"] = true, ["c++14"] = true,
+        ["c++17"] = true, ["c++20"] = true,
+    }
+    if not valid_langs[proj.project.lang] then
+        diag.error("E110", "lang = \"" .. proj.project.lang .. "\"")
+    end
+    
+    -- Validate export-default if present
+    if proj.project["export-default"] then
+        local valid_exports = {make = true, gmake = true, ninja = true, any = true}
+        if not valid_exports[proj.project["export-default"]] then
+            diag.error("E111", "export-default = \"" .. proj.project["export-default"] .. "\"")
+        end
     end
     
     -- Check build section exists
     if not proj.build then
-        table.insert(errors, "missing required section: build")
-        return errors
+        diag.error("E106")
     end
     
     -- Check build.sources
     if not proj.build.sources or type(proj.build.sources) ~= "table" or #proj.build.sources == 0 then
-        table.insert(errors, "build.sources is required and must be a non-empty list")
+        diag.error("E109")
+    end
+    
+    -- Validate build.type if present
+    if proj.build.type then
+        local valid_types = {executable = true, static = true, shared = true}
+        if not valid_types[proj.build.type] then
+            diag.error("E112", "type = \"" .. proj.build.type .. "\"")
+        end
     end
     
     -- Check install section if present
     if proj.install then
         if not proj.install.prefix or proj.install.prefix == "" then
-            table.insert(errors, "install.prefix is required when install section is present")
+            diag.error("E115")
         end
         
         -- Warn if someone tried to set libdir
         if proj.install.libdir then
-            table.insert(errors, "install.libdir cannot be manually specified (determined by OS hints)")
+            diag.error("E116")
         end
     end
-    
-    return errors
 end
 
 -- Generate warnings for potential issues
 local function generate_warnings(proj, cache_data)
-    local warnings = {}
+    -- Check for unknown fields (simple top-level check)
+    local known_project_fields = {name = true, lang = true, version = true, description = true,
+                                  ["export-default"] = true, compiler = true}
+    for key, _ in pairs(proj.project) do
+        if not known_project_fields[key] then
+            diag.warn("W102", "field: " .. key)
+        end
+    end
     
     -- Check if specified compiler is available
     if proj.project.compiler then
@@ -110,7 +137,7 @@ local function generate_warnings(proj, cache_data)
         end
         
         if not found then
-            table.insert(warnings, "specified compiler '" .. proj.project.compiler .. "' not found in cache")
+            diag.warn("E303", "compiler: " .. proj.project.compiler)
         end
     end
     
@@ -128,25 +155,43 @@ local function generate_warnings(proj, cache_data)
         end
         
         if not lang_supported then
-            table.insert(warnings, "compiler '" .. compiler_name .. "' may not support language '" .. proj.project.lang .. "'")
+            diag.warn("W302", compiler_name .. " may not support " .. proj.project.lang)
         end
     end
     
     -- Check if source files exist
     if proj.build.sources then
         for _, src in ipairs(proj.build.sources) do
-            if not util.file_exists(src) then
-                table.insert(warnings, "source file not found: " .. src)
+            local f = io.open(src, "r")
+            if not f then
+                diag.warn("E401", "file: " .. src)
+            else
+                f:close()
             end
+        end
+    end
+    
+    -- Check for duplicate sources
+    if proj.build.sources then
+        local seen = {}
+        for _, src in ipairs(proj.build.sources) do
+            if seen[src] then
+                diag.warn("W111", "file: " .. src)
+            end
+            seen[src] = true
         end
     end
     
     -- Check if export-default tool is available
     if proj.project["export-default"] and proj.project["export-default"] ~= "any" then
         local tool = proj.project["export-default"]
-        local tool_path = util.exec("which " .. tool .. " 2>/dev/null")
-        if not tool_path then
-            table.insert(warnings, "export-default '" .. tool .. "' not found, will fall back to available tool")
+        local handle = io.popen("which " .. tool .. " 2>/dev/null")
+        if handle then
+            local result = handle:read("*a")
+            handle:close()
+            if not result or result == "" then
+                diag.warn("W305", "tool: " .. tool)
+            end
         end
     end
     
@@ -154,11 +199,9 @@ local function generate_warnings(proj, cache_data)
     if proj.build.abi then
         local os_hints = cache_data.os.hints
         if not os_hints.abi_list then
-            table.insert(warnings, "build.abi specified but OS does not support multiple ABIs (ignored)")
+            diag.warn("W107", "abi: " .. proj.build.abi)
         end
     end
-    
-    return warnings
 end
 
 -- Find project file in directory
@@ -170,13 +213,17 @@ local function find_project_file(dir)
     
     -- Try <dirname>.kindler first
     local preferred = dir .. "/" .. dir_name .. ".kindler"
-    if util.file_exists(preferred) then
+    local f = io.open(preferred, "r")
+    if f then
+        f:close()
         return preferred
     end
     
     -- Find any .kindler file
     local handle = io.popen("ls " .. dir .. "/*.kindler 2>/dev/null")
-    if not handle then return nil end
+    if not handle then
+        diag.error("E101", "directory: " .. dir)
+    end
     
     local files = {}
     for file in handle:lines() do
@@ -185,9 +232,9 @@ local function find_project_file(dir)
     handle:close()
     
     if #files == 0 then
-        return nil, "no .kindler file found in " .. dir
+        diag.error("E101", "directory: " .. dir)
     elseif #files > 1 then
-        return nil, "multiple .kindler files found, please specify with --file"
+        diag.error("E103", "found: " .. table.concat(files, ", "))
     end
     
     return files[1]
@@ -197,24 +244,27 @@ end
 function M.load(path, cache_data)
     -- If no path specified, try to find one
     if not path then
-        local found, err = find_project_file()
-        if not found then
-            return nil, err
-        end
-        path = found
+        path = find_project_file()
     end
     
     -- Check file exists
-    if not util.file_exists(path) then
-        return nil, "project file not found: " .. path
+    local f = io.open(path, "r")
+    if not f then
+        diag.error("E101", "file: " .. path)
     end
+    f:close()
     
-    util.info("Loading project file: " .. path)
+    diag.info("Loading project file: " .. path)
     
     -- Parse UCL
     local ok, proj = ucl.parse_file(path)
     if not ok then
-        return nil, "parse error: " .. tostring(proj)
+        diag.error("E102", proj)  -- proj contains error message
+    end
+    
+    -- Check for empty file
+    if not proj or not next(proj) then
+        diag.error("E104", "file: " .. path)
     end
     
     -- Apply defaults
@@ -240,16 +290,10 @@ function M.load(path, cache_data)
     end
     
     -- Validate
-    local errors = validate_project(proj)
-    if #errors > 0 then
-        return nil, "validation errors:\n  " .. table.concat(errors, "\n  ")
-    end
+    validate_project(proj)
     
     -- Generate warnings
-    local warnings = generate_warnings(proj, cache_data)
-    for _, warning in ipairs(warnings) do
-        util.warn(warning)
-    end
+    generate_warnings(proj, cache_data)
     
     return proj
 end
@@ -260,7 +304,7 @@ function M.get_compiler(proj, cache_data)
     local compiler = cache_data.compilers[compiler_name]
     
     if not compiler then
-        return nil, "compiler not found: " .. compiler_name
+        diag.error("E303", "compiler: " .. compiler_name)
     end
     
     return compiler, compiler_name
@@ -272,7 +316,7 @@ function M.get_language_driver(proj, compiler)
     local hints = compiler.hints
     
     if not hints then
-        return nil, "no hints for compiler"
+        diag.error("E305", "compiler has no hints")
     end
     
     -- Get driver
@@ -280,7 +324,7 @@ function M.get_language_driver(proj, compiler)
     local driver = hints[driver_key]
     
     if not driver then
-        return nil, "language '" .. lang .. "' not supported by this compiler"
+        diag.error("E305", "language: " .. lang)
     end
     
     -- Get flags (if any)
@@ -349,3 +393,4 @@ function M.dump(proj)
 end
 
 return M
+
