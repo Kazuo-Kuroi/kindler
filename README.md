@@ -569,8 +569,6 @@ Contributions welcome! Areas of interest:
 - Additional modules (test runners, packaging, etc.)
 - Documentation improvements
 
-See [SPECIFICATION.md](SPECIFICATION.md) for design details.
-
 ---
 
 ## License
