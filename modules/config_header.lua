@@ -1,12 +1,7 @@
 -- modules/config_header.lua
 -- Generate config.h from declarative checks
 
-local util = require("lib.util")
-
-local M = {
-    name = "config_header",
-    hooks = {"post-parse"},
-}
+local diag = require("lib.diagnostics")
 
 -- Compile test helper
 local function try_compile(compiler, test_code, name)
@@ -27,7 +22,7 @@ local function try_compile(compiler, test_code, name)
     os.remove(test_file)
     os.remove(test_out)
     
-    return result == 0
+    return result == 0 or result == true  -- Lua 5.1 returns true, 5.2+ returns 0
 end
 
 -- Check if header exists
@@ -164,16 +159,24 @@ local function generate_config_h(config, os_hints, compiler, project)
     return table.concat(lines, "\n")
 end
 
--- Post-parse hook
-function M["post-parse"](context)
+-- Post-parse hook: generate config.h
+local function post_parse_hook(context)
     local config = context.project["config-header"]
     if not config then
         return  -- No config-header section, skip
     end
     
-    print("Generating config.h...")
+    diag.info("Generating config.h...")
     
     local output_file = config.output or "config.h"
+    
+    -- Check if file exists
+    local f = io.open(output_file, "r")
+    if f then
+        f:close()
+        diag.warn("W407", "file: " .. output_file)
+    end
+    
     local content = generate_config_h(
         config,
         context.cache.os.hints,
@@ -181,14 +184,21 @@ function M["post-parse"](context)
         context.project
     )
     
-    local f = io.open(output_file, "w")
+    f, err = io.open(output_file, "w")
     if not f then
-        error("Failed to write " .. output_file)
+        diag.fatal("Failed to write " .. output_file .. ": " .. tostring(err))
     end
     f:write(content)
     f:close()
     
-    print("Generated: " .. output_file)
+    diag.info("Generated: " .. output_file)
 end
 
-return M
+-- Module definition
+return {
+    name = "config_header",
+    version = "1.0.0",
+    description = "Generate config.h from platform and capability checks",
+    hooks = {"post-parse"},
+    ["post-parse"] = post_parse_hook,
+}

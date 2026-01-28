@@ -1,15 +1,13 @@
 #!/usr/bin/env lua
 -- kindler.lua
--- Main entry point for Kindler build system (WITH DIAGNOSTICS)
+-- Main entry point for Kindler build system (COMPLETE WITH ALL GENERATORS)
 
 -- Get kindler directory
 local function get_kindler_dir()
-    -- Method 1: Use debug info to find script location
     local info = debug.getinfo(1, "S")
     if info and info.source then
         local script_path = info.source:sub(2)
         
-        -- Try to resolve symlinks (different commands for different OSes)
         local readlink_cmds = {
             "readlink -f '%s' 2>/dev/null",
             "realpath '%s' 2>/dev/null",
@@ -39,32 +37,24 @@ local function get_kindler_dir()
         end
     end
     
-    -- Method 2: Check current directory
     local test = io.open("./lib/diagnostics.lua", "r")
     if test then
         test:close()
         return "."
     end
     
-    -- Method 3: Check parent directory
     test = io.open("../lib/diagnostics.lua", "r")
     if test then
         test:close()
         return ".."
     end
     
-    -- Failed
     io.stderr:write("Error: Cannot locate Kindler installation\n")
-    io.stderr:write("Searched for lib/diagnostics.lua in:\n")
-    io.stderr:write("  - Script directory\n")
-    io.stderr:write("  - Current directory (.)\n")
-    io.stderr:write("  - Parent directory (..)\n")
     os.exit(1)
 end
 
 local KINDLER_DIR = get_kindler_dir()
 
--- Set up package path
 package.path = KINDLER_DIR .. "/?.lua;" .. package.path
 
 local diag = require("lib.diagnostics")
@@ -72,10 +62,12 @@ local cache_lib = require("lib.cache")
 local bootstrap = require("lib.bootstrap")
 local project_lib = require("lib.project")
 local generator_make = require("lib.generator_make")
+local generator_gmake = require("lib.generator_gmake")
+local generator_ninja = require("lib.generator_ninja")
+local modules = require("lib.modules")
 
 local VERSION = "0.1.0-dev"
 
--- Get cache path
 local function get_cache_path()
     local home = os.getenv("HOME") or "."
     local handle = io.popen("hostname 2>/dev/null")
@@ -88,7 +80,6 @@ local function get_cache_path()
     return home .. "/.config/kindler/cache/" .. hostname .. ".lua"
 end
 
--- Load cache or error
 local function load_cache()
     local cache_path = get_cache_path()
     
@@ -104,7 +95,6 @@ local function load_cache()
     return cache_data
 end
 
--- Detect which build tools are available
 local function detect_build_tools()
     local tools = {}
     
@@ -138,9 +128,7 @@ local function detect_build_tools()
     return tools
 end
 
--- Select build tool based on preferences
 local function select_build_tool(project, available_tools, cli_override)
-    -- CLI override takes precedence
     if cli_override then
         if cli_override == "any" then
             if available_tools.ninja then return "ninja" end
@@ -156,7 +144,6 @@ local function select_build_tool(project, available_tools, cli_override)
         end
     end
     
-    -- Project preference
     local export_default = project.project["export-default"]
     
     if export_default == "any" then
@@ -166,12 +153,10 @@ local function select_build_tool(project, available_tools, cli_override)
         diag.error("E307")
     end
     
-    -- Specific tool requested
     if available_tools[export_default] then
         return export_default
     end
     
-    -- Requested tool not available, fall back
     diag.warn("W305", "requested: " .. export_default)
     if available_tools.make then return "make" end
     if available_tools.gmake then return "gmake" end
@@ -180,7 +165,6 @@ local function select_build_tool(project, available_tools, cli_override)
     diag.error("E307")
 end
 
--- Command: bootstrap
 local function cmd_bootstrap(args)
     local force = false
     local interactive = true
@@ -200,7 +184,6 @@ local function cmd_bootstrap(args)
     
     local cache_path = get_cache_path()
     
-    -- Check if cache already exists
     if not force and cache_lib.is_valid(cache_path) then
         diag.info("Cache already exists and is valid: " .. cache_path)
         diag.info("Use --force to re-bootstrap")
@@ -211,10 +194,8 @@ local function cmd_bootstrap(args)
         diag.fatal("Non-interactive bootstrap not yet implemented")
     end
     
-    -- Run interactive bootstrap
     local cache_data = bootstrap.bootstrap_interactive(KINDLER_DIR)
     
-    -- Write cache
     diag.info("\nWriting cache to: " .. cache_path)
     local ok, err = cache_lib.write(cache_path, cache_data)
     if not ok then
@@ -226,7 +207,6 @@ local function cmd_bootstrap(args)
     diag.info("Default compiler: " .. cache_data.default_compiler)
 end
 
--- Command: info
 local function cmd_info()
     local cache_path = get_cache_path()
     
@@ -254,7 +234,6 @@ local function cmd_info()
         diag.info("    Path: " .. info.path)
     end
     
-    -- Show available build tools
     diag.info("\nAvailable Build Tools:")
     local tools = detect_build_tools()
     for tool, available in pairs(tools) do
@@ -264,14 +243,12 @@ local function cmd_info()
     end
 end
 
--- Command: generate
 local function cmd_generate(args)
     local project_file = nil
     local config_name = "release"
     local target_override = nil
     local all_configs = false
     
-    -- Parse arguments
     local i = 1
     while i <= #args do
         local arg = args[i]
@@ -280,7 +257,7 @@ local function cmd_generate(args)
             print("Usage: kindler generate [options]")
             print("\nOptions:")
             print("  --file=<path>       Project file to use (default: auto-detect)")
-            print("  --config=<name>     Configuration to generate (default: release)")
+            print("  --config=<n>        Configuration to generate (default: release)")
             print("  --all-configs       Generate all configurations")
             print("  --target=<type>     Override build system (make|gmake|ninja|any)")
             print("  --help, -h          Show this help")
@@ -300,27 +277,36 @@ local function cmd_generate(args)
         i = i + 1
     end
     
-    -- Load cache
     local cache_data = load_cache()
     
-    -- Load project
     diag.info("=== Kindler Generate ===\n")
-    local project = project_lib.load(project_file, cache_data)
     
-    -- Get compiler
+    local project = project_lib.load(project_file, cache_data)
     local compiler, compiler_name = project_lib.get_compiler(project, cache_data)
     
     diag.info("Selected compiler: " .. compiler_name)
     
-    -- Detect available build tools
-    local available_tools = detect_build_tools()
+    local loaded_modules = modules.load_modules(project, KINDLER_DIR)
     
-    -- Select build tool
+    local context = modules.create_context(
+        project,
+        cache_data,
+        compiler,
+        compiler_name,
+        KINDLER_DIR,
+        project_file
+    )
+    
+    if #loaded_modules > 0 then
+        diag.info("\n=== Executing post-parse hooks ===")
+        modules.execute_hook("post-parse", loaded_modules, context)
+    end
+    
+    local available_tools = detect_build_tools()
     local build_tool = select_build_tool(project, available_tools, target_override)
     
     diag.info("Target build system: " .. build_tool)
     
-    -- Determine which configs to generate
     local configs_to_generate = {}
     if all_configs then
         for cfg_name, _ in pairs(project.config) do
@@ -330,38 +316,54 @@ local function cmd_generate(args)
         table.insert(configs_to_generate, config_name)
     end
     
-    -- Generate for each config
+    if #loaded_modules > 0 then
+        diag.info("\n=== Executing pre-generate hooks ===")
+        modules.execute_hook("pre-generate", loaded_modules, context)
+    end
+    
     for _, cfg in ipairs(configs_to_generate) do
         diag.info("\nGenerating: " .. cfg .. " configuration")
         
-        local output_content, err
+        local output_content
         local output_filename
+        local generator
         
         if build_tool == "make" then
-            output_content = generator_make.generate(project, compiler, compiler_name, cache_data, cfg)
-            if all_configs then
-                output_filename = "Makefile." .. cfg
-            else
-                output_filename = "Makefile"
-            end
+            generator = generator_make
+            output_content = generator.generate(project, compiler, compiler_name, cache_data, cfg)
+            output_filename = all_configs and ("Makefile." .. cfg) or "Makefile"
         elseif build_tool == "gmake" then
-            diag.fatal("GNU Make generator not yet implemented")
+            generator = generator_gmake
+            output_content = generator.generate(project, compiler, compiler_name, cache_data, cfg)
+            output_filename = all_configs and ("GNUmakefile." .. cfg) or "GNUmakefile"
         elseif build_tool == "ninja" then
-            diag.fatal("Ninja generator not yet implemented")
+            generator = generator_ninja
+            output_content = generator.generate(project, compiler, compiler_name, cache_data, cfg)
+            output_filename = all_configs and ("build." .. cfg .. ".ninja") or "build.ninja"
         else
             diag.fatal("unknown build tool: " .. build_tool)
         end
         
-        -- Write output
-        local filename = generator_make.write(output_content, output_filename)
+        local filename = generator.write(output_content, output_filename)
         
         diag.info("Generated: " .. filename)
+    end
+    
+    if #loaded_modules > 0 then
+        diag.info("\n=== Executing post-generate hooks ===")
+        modules.execute_hook("post-generate", loaded_modules, context)
     end
     
     diag.info("\nGeneration complete")
     diag.info("\nTo build, run:")
     if build_tool == "ninja" then
         diag.info("  ninja")
+    elseif build_tool == "gmake" then
+        if all_configs then
+            diag.info("  gmake -f GNUmakefile.release")
+        else
+            diag.info("  gmake")
+        end
     else
         if all_configs then
             diag.info("  make -f Makefile.release")
@@ -371,12 +373,10 @@ local function cmd_generate(args)
     end
 end
 
--- Command: version
 local function cmd_version()
     print("Kindler " .. VERSION)
 end
 
--- Command: help
 local function cmd_help()
     print("Kindler " .. VERSION .. " - Declarative build system for UNIX")
     print("\nUsage: kindler <command> [options]")
@@ -389,7 +389,6 @@ local function cmd_help()
     print("\nRun 'kindler <command> --help' for command-specific help")
 end
 
--- Main dispatcher
 local function main(args)
     if #args == 0 then
         cmd_help()
@@ -413,7 +412,6 @@ local function main(args)
     end
 end
 
--- Entry point
 if not pcall(main, arg) then
     os.exit(1)
 end
