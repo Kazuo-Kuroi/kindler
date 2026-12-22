@@ -587,7 +587,7 @@ install {
 ### From Source
 
 ```bash
-git clone https://codeberg.org/SolusRaion/kindler.git
+git clone https://github.com/Kazuo-Kuroi/kindler.git
 cd kindler
 ./kindler.lua bootstrap
 ```
@@ -705,8 +705,8 @@ MIT License - See [LICENSE](LICENSE) file for details.
 ## Links
 
 - **Website**: [setsunasoftware.com/kindler](https://setsunasoftware.com/kindler/)
-- **Repository**: [codeberg.org/SolusRaion/kindler](https://codeberg.org/SolusRaion/kindler)
-- **Issues**: [codeberg.org/SolusRaion/kindler/issues](https://codeberg.org/SolusRaion/kindler/issues)
+- **Repository**: [github.com/Kazuo-Kuroi/kindler](https://github.com/Kazuo-Kuroi/kindler)
+- **Issues**: [github.com/Kazuo-Kuroi/kindler/issues](https://github.com/Kazuo-Kuroi/kindler/issues)
 
 ---
 
