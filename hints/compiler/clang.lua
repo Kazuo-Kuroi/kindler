@@ -40,6 +40,8 @@ return {
         pic_flag = "-fPIC",
         pie_flag = "-fPIE",
         shared_link_flags = "-shared",
+        soname_flag = "-Wl,-soname,",
+        depfile_flags = "-MMD -MP",
         rpath_flag = "-Wl,-rpath,",
         uses_ranlib = "yes",
         atomic_builtins = "yes",

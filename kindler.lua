@@ -34,6 +34,13 @@ local function get_kindler_dir()
                 test:close()
                 return dir
             end
+            -- Installed as <prefix>/bin/kindler and <prefix>/share/kindler
+            local share = (dir:match("^(.*)/[^/]+$") or "") .. "/share/kindler"
+            test = io.open(share .. "/lib/diagnostics.lua", "r")
+            if test then
+                test:close()
+                return share
+            end
         end
     end
     
@@ -61,6 +68,7 @@ local diag = require("lib.diagnostics")
 local cache_lib = require("lib.cache")
 local bootstrap = require("lib.bootstrap")
 local project_lib = require("lib.project")
+local conditions = require("lib.conditions")
 local generator_make = require("lib.generator_make")
 local generator_gmake = require("lib.generator_gmake")
 local generator_ninja = require("lib.generator_ninja")
@@ -92,7 +100,7 @@ local function load_cache()
         diag.error("E302", tostring(err))
     end
     
-    return cache_data
+    return bootstrap.refresh_hints(cache_data, KINDLER_DIR)
 end
 
 local function detect_build_tools()
@@ -190,11 +198,7 @@ local function cmd_bootstrap(args)
         os.exit(0)
     end
     
-    if not interactive then
-        diag.fatal("Non-interactive bootstrap not yet implemented")
-    end
-    
-    local cache_data = bootstrap.bootstrap_interactive(KINDLER_DIR)
+    local cache_data = bootstrap.bootstrap(KINDLER_DIR, not interactive)
     
     diag.info("\nWriting cache to: " .. cache_path)
     local ok, err = cache_lib.write(cache_path, cache_data)
@@ -248,6 +252,7 @@ local function cmd_generate(args)
     local config_name = "release"
     local target_override = nil
     local all_configs = false
+    local option_values = {}
     
     local i = 1
     while i <= #args do
@@ -260,8 +265,18 @@ local function cmd_generate(args)
             print("  --config=<n>        Configuration to generate (default: release)")
             print("  --all-configs       Generate all configurations")
             print("  --target=<type>     Override build system (make|gmake|ninja|any)")
+            print("  -D<option>=<value>  Set a project option (see: kindler options)")
             print("  --help, -h          Show this help")
             os.exit(0)
+        elseif arg:match("^%-D") then
+            local name, value = arg:match("^%-D([^=]+)=(.*)$")
+            if not name then
+                name, value = arg:match("^%-D(.+)$"), true
+            end
+            if not name then
+                diag.fatal("expected -D<option>=<value>")
+            end
+            option_values[name] = value
         elseif arg:match("^%-%-file=") then
             project_file = arg:match("^%-%-file=(.+)$")
         elseif arg:match("^%-%-config=") then
@@ -281,7 +296,7 @@ local function cmd_generate(args)
     
     diag.info("=== Kindler Generate ===\n")
     
-    local project = project_lib.load(project_file, cache_data)
+    local project = project_lib.load(project_file, cache_data, option_values)
     local compiler, compiler_name = project_lib.get_compiler(project, cache_data)
     
     diag.info("Selected compiler: " .. compiler_name)
@@ -312,6 +327,7 @@ local function cmd_generate(args)
         for cfg_name, _ in pairs(project.config) do
             table.insert(configs_to_generate, cfg_name)
         end
+        table.sort(configs_to_generate)
     else
         table.insert(configs_to_generate, config_name)
     end
@@ -338,8 +354,8 @@ local function cmd_generate(args)
             output_filename = all_configs and ("GNUmakefile." .. cfg) or "GNUmakefile"
         elseif build_tool == "ninja" then
             generator = generator_ninja
-            output_content = generator.generate(project, compiler, compiler_name, cache_data, cfg)
             output_filename = all_configs and ("build." .. cfg .. ".ninja") or "build.ninja"
+            output_content = generator.generate(project, compiler, compiler_name, cache_data, cfg, output_filename)
         else
             diag.fatal("unknown build tool: " .. build_tool)
         end
@@ -357,7 +373,7 @@ local function cmd_generate(args)
     diag.info("\nGeneration complete")
     diag.info("\nTo build, run:")
     if build_tool == "ninja" then
-        diag.info("  ninja")
+        diag.info(all_configs and "  ninja -f build.release.ninja" or "  ninja")
     elseif build_tool == "gmake" then
         if all_configs then
             diag.info("  gmake -f GNUmakefile.release")
@@ -373,6 +389,72 @@ local function cmd_generate(args)
     end
 end
 
+local function cmd_options(args)
+    local project_file = nil
+    for _, arg in ipairs(args) do
+        if arg == "--help" or arg == "-h" then
+            print("Usage: kindler options [--file=<path>]")
+            print("  Lists the options a project declares, with their defaults")
+            os.exit(0)
+        elseif arg:match("^%-%-file=") then
+            project_file = arg:match("^%-%-file=(.+)$")
+        else
+            diag.fatal("unknown option: " .. arg)
+        end
+    end
+    
+    local project = project_lib.parse(project_file)
+    local _, decls, order = conditions.resolve_options(project)
+    if #order == 0 then
+        diag.info("This project declares no options")
+        return
+    end
+    for _, name in ipairs(order) do
+        local decl = decls[name]
+        local kind = decl.type
+        if kind == "choice" then
+            local choices = {}
+            for _, c in ipairs(decl.choices) do table.insert(choices, tostring(c)) end
+            kind = table.concat(choices, "|")
+        end
+        diag.info(string.format("  -D%s=<%s>  (default: %s)", name, kind, tostring(decl.default)))
+        if decl.description then
+            diag.info("      " .. decl.description)
+        end
+    end
+end
+
+local function cmd_import(args)
+    local options = {}
+    for _, arg in ipairs(args) do
+        if arg == "--help" or arg == "-h" then
+            print("Usage: kindler import [options] [directory]")
+            print("\nConverts a basic Meson or CMake project to a .kindler file. The project is")
+            print("read, never run. Anything that cannot be converted is listed.")
+            print("\nOptions:")
+            print("  --from=<meson|cmake>  Which build files to read (default: auto-detect)")
+            print("  --output=<path>       File to write (default: <directory>/<project>.kindler)")
+            print("  --stdout              Print the result instead of writing a file")
+            print("  --force, -f           Overwrite an existing file")
+            print("  --help, -h            Show this help")
+            os.exit(0)
+        elseif arg:match("^%-%-from=") then
+            options.from = arg:match("^%-%-from=(.+)$")
+        elseif arg:match("^%-%-output=") then
+            options.output = arg:match("^%-%-output=(.+)$")
+        elseif arg == "--stdout" then
+            options.stdout = true
+        elseif arg == "--force" or arg == "-f" then
+            options.force = true
+        elseif arg:match("^%-") or options.dir then
+            diag.fatal("unknown option: " .. arg)
+        else
+            options.dir = arg
+        end
+    end
+    require("lib.import").run(options)
+end
+
 local function cmd_version()
     print("Kindler " .. VERSION)
 end
@@ -383,6 +465,8 @@ local function cmd_help()
     print("\nCommands:")
     print("  bootstrap    Bootstrap the system (one-time setup)")
     print("  generate     Generate build files from .kindler project")
+    print("  options      List the options a project declares")
+    print("  import       Convert a Meson or CMake project to .kindler")
     print("  info         Show cached system information")
     print("  version      Show version")
     print("  help         Show this help")
@@ -401,6 +485,10 @@ local function main(args)
         cmd_bootstrap(args)
     elseif command == "generate" then
         cmd_generate(args)
+    elseif command == "options" then
+        cmd_options(args)
+    elseif command == "import" then
+        cmd_import(args)
     elseif command == "info" then
         cmd_info()
     elseif command == "version" then
@@ -412,6 +500,7 @@ local function main(args)
     end
 end
 
-if not pcall(main, arg) then
-    os.exit(1)
+local ok, err = xpcall(function() main(arg) end, debug.traceback)
+if not ok then
+    diag.fatal("internal error, please report this\n" .. tostring(err))
 end

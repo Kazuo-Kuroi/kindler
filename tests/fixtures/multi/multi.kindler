@@ -1,0 +1,67 @@
+# Exercises options, when, switch and multiple targets together.
+project {
+    name = "multi";
+    lang = "c99";
+    c-lang = "c99";
+    version = "1.2.0";
+    export-default = "any";
+}
+
+options {
+    fancy { type = "bool"; default = true; description = "Build the fancy greeting"; }
+    backend { type = "choice"; choices = ["auto", "slow", "fast"]; }
+    greeting = "hello world";
+}
+
+build {
+    defines = ["VERSION=\"${project.version}\"", "GREETING=\"${option.greeting}\""];
+}
+
+target "core" {
+    type = "static";
+    sources = ["src/core.c", "src/core.h"];
+    public-includes = ["include"];
+    requires = ["m"];
+
+    when "option.fancy" {
+        sources = ["src/fancy.c"];
+        public-defines = ["HAVE_FANCY"];
+    }
+
+    switch "option.backend" {
+        fast { defines = ["BACKEND=2"]; }
+        "slow | auto" { defines = ["BACKEND=1"]; }
+    }
+
+    switch "os" {
+        linux { defines = ["PLATFORM=\"linux\""]; }
+        "freebsd | netbsd | openbsd" { defines = ["PLATFORM=\"bsd\""]; }
+        irix { defines = ["PLATFORM=\"irix\""]; }
+        default { defines = ["PLATFORM=\"other\""]; }
+    }
+}
+
+target "plugin" {
+    type = "shared";
+    lang = "c++11";
+    sources = ["src/plugin.cpp", "src/glue.c"];
+    links = ["core"];
+}
+
+target "app" {
+    sources = ["src/main.c"];
+    links = ["plugin", "core"];
+    when "os in [linux, freebsd] and compiler.version >= 3.0" {
+        defines = ["MODERN"];
+    }
+}
+
+config {
+    debug { cflags = ["-g", "-O0"]; }
+    release { cflags = ["-O2"]; }
+}
+
+install {
+    prefix = "/usr/local";
+    headers = ["include/multi.h"];
+}

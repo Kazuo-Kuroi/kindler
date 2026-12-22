@@ -10,7 +10,7 @@ Generate and maintain `.kindler` project files with automatic source file detect
 
 **Purpose**: While Kindler project files intentionally don't support globbing (to prevent build breakage from stray files), this script helps with:
 - Creating initial `.kindler` files from existing projects
-- Migrating from CMake, Autotools, or Meson
+- Migrating from Autotools or hand-written Makefiles (for CMake and Meson, see `kindler.lua import`)
 - Updating source lists as projects grow
 
 **Usage**:

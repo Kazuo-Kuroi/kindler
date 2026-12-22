@@ -7,6 +7,9 @@ Kindler generates Makefiles and Ninja files from simple project descriptions, le
 ## Features
 
 * **Purely Declarative Syntax**: UCL-based project files. No scripting required.
+* **Conditionals**: `when` and `switch` blocks on OS, architecture, compiler and your own options
+* **Multiple Targets**: Libraries and programs that link to each other in one file
+* **Import**: Converts basic Meson and CMake projects
 * **Portable**: Supports GNU/Linux, FreeBSD, NetBSD, IRIX, and open to supporting more
 * **Cached**: One-time bootstrap per system
 * **Generator-based**: Outputs to Make/Ninja, doesn't reinvent the wheel
@@ -138,6 +141,9 @@ project {
 **Supported languages:**
 - C: `c89`, `ansi-c`, `c99`, `c11`, `c17`
 - C++: `c++98`, `c++03`, `c++11`, `c++14`, `c++17`, `c++20`
+- Either with GNU extensions: `gnu99`, `gnu11`, `gnu++17` and so on. Compilers without them (MIPSpro) use the plain standard.
+
+In a C++ project, set `c-lang = "c99";` to compile the `.c` files as C. Without it they are compiled as C++.
 
 #### `build`
 ```ucl
@@ -150,6 +156,101 @@ build {
     defines = ["ENABLE_FEATURE"];    # OPTIONAL: preprocessor defines
 }
 ```
+
+#### `target`
+A project with more than one output uses `target` blocks in place of a single `build`:
+
+```ucl
+build {                               # OPTIONAL: settings shared by every target
+    defines = ["_POSIX_C_SOURCE=200809L"];
+}
+
+target "core" {
+    type = "static";                  # executable|static|shared|interface
+    sources = ["core.c"];
+    public-includes = ["include"];    # used here and by whatever links to core
+    public-defines = ["USE_CORE"];
+    requires = ["m"];                 # external libraries for this target
+}
+
+target "app" {
+    sources = ["main.c"];
+    links = ["core"];                 # other targets in this file
+    install = true;                   # OPTIONAL: false to leave it out of install
+}
+```
+
+Targets also accept `output`, `includes`, `defines`, `cflags`, `ldflags`, `abi`, `lang` and `c-lang`. The output defaults to `app`, `libcore.a` or `libcore.so`. Linking to a static library brings in what it links and requires. An `interface` target has no sources and only passes its public settings on. Objects go in `kindler-obj/<config>/<target>/`.
+
+### Conditionals
+
+#### `options`
+Switches the person building can set:
+
+```ucl
+options {
+    tls { type = "bool"; default = true; description = "Encrypted connections"; }
+    backend { type = "choice"; choices = ["auto", "epoll", "kqueue"]; default = "auto"; }
+    motd { type = "string"; default = "hello"; }
+}
+```
+
+```bash
+kindler.lua options                                # list them
+kindler.lua generate -Dtls=off -Dbackend=epoll
+```
+
+#### `when`
+Applies its contents if the condition holds. It can appear inside any section, or at the top level around whole sections:
+
+```ucl
+build {
+    sources = ["main.c"];
+    when "os == linux" {
+        sources = ["epoll.c"];
+    }
+    when "compiler == gcc and compiler.version >= 12" {
+        cflags = ["-fanalyzer"];
+    }
+}
+
+when "option.tls" {
+    dependencies { requires = ["openssl"]; }
+    build { sources = ["tls.c"]; }
+}
+```
+
+#### `switch`
+Picks one case. `|` separates alternatives:
+
+```ucl
+build {
+    switch "os" {
+        linux { sources = ["epoll.c"]; }
+        "freebsd | netbsd" { sources = ["kqueue.c"]; }
+        default { sources = ["poll.c"]; }
+    }
+}
+```
+
+**What is merged:** lists are appended, single values are replaced, and blocks apply in the order they are written. A conditional can add but not remove.
+
+**Facts:**
+
+| Fact | Values |
+|------|--------|
+| `os` | `linux`, `freebsd`, `netbsd`, `irix`, ... |
+| `family` | `unix`, `windows` |
+| `arch` | `x86_64`, `x86`, `aarch64`, `arm`, `mips`, ... (`amd64`, `i686` and the like are understood) |
+| `compiler` | `gcc`, `clang`, `mipspro` |
+| `os.version`, `compiler.version` | compare with `<`, `<=`, `>`, `>=` |
+| `option.<name>` | the option's value; a `bool` option stands alone |
+
+**Operators:** `==`, `!=`, `<`, `<=`, `>`, `>=`, `in [a, b]`, `not in [a, b]`, `and`, `or`, `not`, parentheses.
+
+There are no variables, loops or functions. Every condition is checked on every system, including branches that are not taken, so a misspelled option is an error everywhere and not just on the platform it was meant for.
+
+Strings can refer to `${option.<name>}`, `${project.name}`, `${project.version}` and the facts above: `defines = ["VERSION=\"${project.version}\""];`
 
 ### Optional Sections
 
@@ -285,7 +386,7 @@ Bootstrap the system (run once per machine).
 
 **Options:**
 - `--force`, `-f` - Force re-bootstrap even if cache exists
-- `--auto` - Non-interactive mode (not yet implemented)
+- `--auto` - Non-interactive mode: trust the detected OS and use its preferred compiler
 
 **Example:**
 ```bash
@@ -301,6 +402,7 @@ Generate build files from a `.kindler` project.
 - `--config=<name>` - Generate specific configuration (default: `release`)
 - `--all-configs` - Generate all configurations
 - `--target=<type>` - Override build system (`make`|`gmake`|`ninja`|`any`)
+- `-D<option>=<value>` - Set a project option
 
 **Examples:**
 ```bash
@@ -319,6 +421,32 @@ kindler.lua generate --all-configs
 # Force Ninja output
 kindler.lua generate --target=ninja
 ```
+
+### `kindler.lua options`
+
+List the options a project declares, with their defaults.
+
+### `kindler.lua import`
+
+Convert a basic Meson or CMake project to a `.kindler` file.
+
+**Options:**
+- `--from=<meson|cmake>` - Which build files to read (default: whichever is present)
+- `--output=<path>` - File to write (default: `<project>.kindler` in the project directory)
+- `--stdout` - Print the result instead
+- `--force`, `-f` - Overwrite an existing file
+
+```bash
+kindler.lua import path/to/project
+```
+
+The project's build files are read, not run. Neither Meson nor CMake needs to be installed.
+
+**Converted:** targets, sources, includes, defines, compiler and linker flags, links between targets, external dependencies, options, language standards, subdirectories, variables and simple `foreach` loops, and installation of programs, libraries and headers. `if` blocks that test the OS, architecture, compiler or an option become `when` blocks.
+
+**Not converted:** configure-time checks and `configure_file` (see `config-header`), custom commands and generated sources, functions and macros, tests, library version suffixes, pkg-config and CMake package files. An `if` that depends on one of these is skipped.
+
+Everything left out is listed with its file and line, on the terminal and at the top of the new file. Read that list before relying on the result. Optional dependencies are treated as present, and file globs are expanded once, at import.
 
 ### `kindler.lua info`
 
@@ -367,16 +495,6 @@ project {
 build {
     sources = ["hello.c"];
 }
-=======
-# Create a project
-
-
-# Generate build files
-$ ./kindler.lua generate
-
-# Build
-$ make
->>>>>>> refs/remotes/origin/main
 ```
 
 ### Static Library with Dependencies
@@ -565,9 +683,16 @@ Contributions welcome! Areas of interest:
 
 - Additional OS support (Solaris, AIX, HP-UX, etc.)
 - Additional compiler hints (Intel ICC, PCC, TinyCC, etc.)
-- GNU Make and Ninja generators
 - Additional modules (test runners, packaging, etc.)
 - Documentation improvements
+
+Run the tests from the Kindler directory:
+
+```bash
+lua tests/test_conditions.lua
+lua tests/test_import.lua
+sh tests/test_build.sh
+```
 
 ---
 

@@ -3,6 +3,8 @@
 -- Supports: objects { }, arrays [ ], strings, numbers, booleans, null
 -- Comments: // single-line, /* ... */ block, # hash-style
 -- Unquoted keys and barewords supported. Trailing commas allowed.
+-- Named keys (key "name" { }) nest; repeated blocks merge.
+-- when/switch blocks are collected for lib/conditions.lua to resolve.
 -- Returns: (true, table) or (false, "error message with line:col")
 
 local M = {}
@@ -219,83 +221,163 @@ local function parse_array(L)
   return arr
 end
 
--- parse object
-local function parse_object(L)
-  local obj = {}
-  skip_ws_and_comments(L)
-  if lex_peek(L) == '}' then lex_next(L); return obj end
-  while true do
-    skip_ws_and_comments(L)
-    local key
-    local c = lex_peek(L)
-    if not c then return nil, lex_error(L, "unexpected eof in object") end
-    if c == '"' or c == "'" then
-      local ks, err = read_string(L)
-      if not ks then return nil, err end
-      key = ks
-    elseif is_ident_start(c) or c == '/' or c == '-' then
-      if c == '/' then
-        local out = {}
-        while true do
-          local cc = lex_peek(L)
-          if not cc or cc:match("[%s:%,%]%}%{]") then break end
-          out[#out+1] = lex_next(L)
-        end
-        key = table.concat(out)
-      else
-        local id, err = read_identifier(L)
-        if not id then return nil, err end
-        key = id
-      end
-    else
-      return nil, lex_error(L, "invalid object key start: " .. tostring(c))
-    end
+-- Objects carry a metatable recording what a plain Lua table loses:
+--   keys   key names in document order
+--   conds  when/switch blocks in document order: {kind, selector, body, line}
+-- Arrays have no metatable, which is also how the two are told apart.
+local function new_object()
+  return setmetatable({}, { keys = {}, conds = {} })
+end
 
-    skip_ws_and_comments(L)
-    local sep = lex_peek(L)
-    
-    -- Check for block syntax: key { ... } without = or :
-    if sep == '{' then
-      lex_next(L)  -- consume '{'
-      local nested_obj, err = parse_object(L)
-      if not nested_obj then return nil, err end
-      obj[key] = nested_obj
-    else
-      -- Traditional key-value with separator
-      if sep == ':' or sep == '=' then
-        lex_next(L)
-      else
-        return nil, lex_error(L, "expected ':', '=', or '{' after key")
-      end
+local function object_meta(v)
+  if type(v) ~= "table" then return nil end
+  local mt = getmetatable(v)
+  if mt and mt.keys then return mt end
+  return nil
+end
 
-      skip_ws_and_comments(L)
-      local val, err = parse_value(L)
-      if err then return nil, err end
-      if val == nil then
-        obj[key] = M._NULL
-      else
-        obj[key] = val
-      end
-    end
+local function set_key(obj, key, val)
+  if obj[key] == nil then
+    local keys = getmetatable(obj).keys
+    keys[#keys+1] = key
+  end
+  obj[key] = val
+end
 
-    skip_ws_and_comments(L)
-    local c2 = lex_peek(L)
-    if c2 == ',' or c2 == ';' then
-      lex_next(L)
-      skip_ws_and_comments(L)
-      if lex_peek(L) == '}' then
-        lex_next(L)
-        break
-      end
-    elseif c2 == '}' then
-      lex_next(L)
-      break
+-- Merge src into dst: arrays append, objects recurse, anything else overrides.
+local function merge(dst, src)
+  local smeta = object_meta(src)
+  for _, key in ipairs(smeta.keys) do
+    local d, s = dst[key], src[key]
+    if object_meta(d) and object_meta(s) then
+      merge(d, s)
+    elseif type(d) == "table" and type(s) == "table" and d ~= M._NULL and s ~= M._NULL
+           and not object_meta(d) and not object_meta(s) then
+      local joined = {}
+      for _, v in ipairs(d) do joined[#joined+1] = v end
+      for _, v in ipairs(s) do joined[#joined+1] = v end
+      dst[key] = joined
     else
-      return nil, lex_error(L, "expected ',' or '}' in object")
+      set_key(dst, key, s)
     end
   end
-  return obj
+  local dconds = object_meta(dst).conds
+  for _, c in ipairs(smeta.conds) do dconds[#dconds+1] = c end
 end
+
+local parse_object
+
+-- parse one "key = value", "key { ... }" or "key name { ... }" entry into obj
+-- returns "block" or "value", or nil and an error
+local function parse_entry(L, obj)
+  local key
+  local c = lex_peek(L)
+  if not c then return nil, lex_error(L, "unexpected eof in object") end
+  local line = L.line
+  local bare = false
+  if c == '"' or c == "'" then
+    local ks, err = read_string(L)
+    if not ks then return nil, err end
+    key = ks
+  elseif is_ident_start(c) then
+    local id, err = read_identifier(L)
+    if not id then return nil, err end
+    key = id
+    bare = true
+  elseif c == '/' then
+    local out = {}
+    while true do
+      local cc = lex_peek(L)
+      if not cc or cc:match("[%s:%,%]%}%{]") then break end
+      out[#out+1] = lex_next(L)
+    end
+    key = table.concat(out)
+  else
+    return nil, lex_error(L, "invalid object key start: " .. tostring(c))
+  end
+
+  skip_ws_and_comments(L)
+  local sep = lex_peek(L)
+
+  -- UCL named keys: target "foo" { ... } is target { foo { ... } }
+  local names = {}
+  while sep and (sep == '"' or sep == "'" or is_ident_start(sep)) do
+    local name, err
+    if sep == '"' or sep == "'" then
+      name, err = read_string(L)
+    else
+      name, err = read_identifier(L)
+    end
+    if not name then return nil, err end
+    names[#names+1] = name
+    skip_ws_and_comments(L)
+    sep = lex_peek(L)
+  end
+
+  local conditional = bare and (key == "when" or key == "switch")
+  if conditional and (#names ~= 1 or sep ~= '{') then
+    return nil, lex_error(L, string.format('expected: %s "..." { ... }', key))
+  end
+
+  if sep == '{' then
+    lex_next(L)  -- consume '{'
+    local body, err = parse_object(L)
+    if not body then return nil, err end
+    if conditional then
+      local conds = getmetatable(obj).conds
+      conds[#conds+1] = { kind = key, selector = names[1], body = body, line = line }
+      return "block"
+    end
+    for i = #names, 1, -1 do
+      local outer = new_object()
+      set_key(outer, names[i], body)
+      body = outer
+    end
+    if object_meta(obj[key]) then
+      merge(obj[key], body)
+    else
+      set_key(obj, key, body)
+    end
+    return "block"
+  end
+
+  if #names > 0 then
+    return nil, lex_error(L, "expected '{' after \"" .. names[#names] .. "\"")
+  end
+  if sep ~= ':' and sep ~= '=' then
+    return nil, lex_error(L, "expected ':', '=', or '{' after key '" .. key .. "'")
+  end
+  lex_next(L)
+  skip_ws_and_comments(L)
+  local val, err = parse_value(L)
+  if err then return nil, err end
+  if val == nil then val = M._NULL end
+  set_key(obj, key, val)
+  return "value"
+end
+
+-- parse object (the opening '{' has been consumed)
+function parse_object(L)
+  local obj = new_object()
+  while true do
+    skip_ws_and_comments(L)
+    if lex_peek(L) == '}' then lex_next(L); return obj end
+    local kind, err = parse_entry(L, obj)
+    if not kind then return nil, err end
+    skip_ws_and_comments(L)
+    local c = lex_peek(L)
+    if c == ',' or c == ';' then
+      lex_next(L)
+    elseif c ~= '}' and kind ~= "block" then
+      return nil, lex_error(L, "expected ';', ',' or '}' in object")
+    end
+  end
+end
+
+M.new_object = new_object
+M.object_meta = object_meta
+M.set_key = set_key
+M.merge = merge
 
 -- parse value (number, string, object, array, bareword, boolean, null)
 function parse_value(L)
@@ -362,38 +444,21 @@ function M.parse(str)
   -- is equivalent to:
   --   { project = { }, build = { } }
   
-  local root = {}
-  
+  local root = new_object()
   while true do
     skip_ws_and_comments(L)
     if not lex_peek(L) then break end  -- EOF
-    
-    -- Expect: identifier { }
-    local key, err = read_identifier(L)
-    if not key then
-      return false, err
-    end
-    
+    local kind, err = parse_entry(L, root)
+    if not kind then return false, err end
     skip_ws_and_comments(L)
-    if lex_peek(L) ~= '{' then
-      return false, lex_error(L, "expected '{' after section name '" .. key .. "'")
-    end
-    
-    lex_next(L)  -- consume '{'
-    local value, err = parse_object(L)
-    if not value then
-      return false, err
-    end
-    
-    root[key] = value
-    
-    skip_ws_and_comments(L)
-    -- Optional semicolon after section
-    if lex_peek(L) == ';' then
+    c = lex_peek(L)
+    if c == ';' or c == ',' then
       lex_next(L)
+    elseif c and kind ~= "block" then
+      return false, lex_error(L, "expected ';' after value")
     end
   end
-  
+
   return true, root
 end
 

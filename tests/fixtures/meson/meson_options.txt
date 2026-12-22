@@ -1,0 +1,4 @@
+option('trace', type: 'feature', value: 'disabled', description: 'Trace every operation')
+option('tools', type: 'boolean', value: true, description: 'Build the command line tool')
+option('banner', type: 'string', value: 'calc ready', description: 'Text printed at startup')
+option('round', type: 'combo', choices: ['near', 'down'], description: 'Rounding mode')

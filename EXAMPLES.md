@@ -16,6 +16,7 @@ This document provides real-world examples of Kindler project files for various 
 8. [IRIX-Specific Project](#irix-specific-project)
 9. [C++ Project](#c-project)
 10. [Complete Example: Network Tool](#complete-example-network-tool)
+11. [Library, Program and Options](#library-program-and-options)
 
 ---
 
@@ -819,6 +820,58 @@ install {
     prefix = "/usr/nekoware";  # IRIX
     # prefix = "/opt/myapp";  # Vendor software
 }
+```
+
+---
+
+## Library, Program and Options
+
+A library and a program that uses it, with a build option and a different event loop on each system.
+
+**`echod.kindler`:**
+```ucl
+project {
+    name = "echod";
+    lang = "c99";
+    version = "1.0.0";
+}
+
+options {
+    stats { type = "bool"; default = false; description = "Count connections"; }
+}
+
+target "loop" {
+    type = "static";
+    sources = ["loop.c"];
+    public-includes = ["include"];
+
+    switch "os" {
+        linux { sources = ["loop_epoll.c"]; }
+        "freebsd | netbsd" { sources = ["loop_kqueue.c"]; }
+        default { sources = ["loop_poll.c"]; }
+    }
+}
+
+target "echod" {
+    sources = ["main.c"];
+    links = ["loop"];
+    defines = ["VERSION=\"${project.version}\""];
+
+    when "option.stats" {
+        sources = ["stats.c"];
+        defines = ["WITH_STATS"];
+    }
+}
+
+install {
+    prefix = "/usr/local";
+}
+```
+
+**Build:**
+```bash
+kindler.lua generate -Dstats=on
+make
 ```
 
 ---

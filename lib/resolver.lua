@@ -74,19 +74,28 @@ end
 
 -- Parse a dependency string like "mbedtls >= 2.16" into {name, op, version}
 local function parse_dependency(dep_string)
-    local name, op, version = dep_string:match("^([%w_%-]+)%s*([><=]+)%s*([%d%.]+)$")
+    local name, op, version = dep_string:match("^([%w_%-%.%+]+)%s*([><=!]+)%s*([%d%.]+)$")
     
     if name and op and version then
         return {name = name, op = op, version = version}
     end
     
     -- No version constraint
-    name = dep_string:match("^([%w_%-]+)$")
+    name = dep_string:match("^([%w_%-%.%+]+)$")
     if name then
         return {name = name, op = nil, version = nil}
     end
     
     return nil, "invalid dependency format: " .. dep_string
+end
+
+-- The bare library name in a dependency string
+function M.dependency_name(dep_string)
+    local dep, err = parse_dependency(dep_string)
+    if not dep then
+        diag.error("E404", err)
+    end
+    return dep.name
 end
 
 -- Compare versions (simple component-wise comparison)
@@ -198,6 +207,22 @@ local function find_via_hints(lib_name, os_hints, prefer)
         
         if not found then
             -- Don't warn here, will be handled at higher level
+        end
+    end
+    
+    -- The flags are the same either way, and glibc 2.34+ ships libpthread and
+    -- libdl only as static stubs, so accept the other kind before giving up.
+    if #found_paths == 0 then
+        local other = (lib_type == "static") and mapping.shared or mapping.static
+        for _, lib_file in ipairs(other or {}) do
+            for _, search_path in ipairs(search_paths) do
+                local f = io.open(search_path .. "/" .. lib_file, "r")
+                if f then
+                    f:close()
+                    table.insert(found_paths, search_path .. "/" .. lib_file)
+                    break
+                end
+            end
         end
     end
     

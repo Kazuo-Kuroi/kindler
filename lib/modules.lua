@@ -94,7 +94,16 @@ end
 
 -- Load all modules specified in project
 function M.load_modules(project, kindler_dir)
-    if not project.modules or not project.modules.load then
+    local names, listed = {}, {}
+    for _, name in ipairs(project.modules and project.modules.load or {}) do
+        table.insert(names, name)
+        listed[name] = true
+    end
+    -- A config-header section is all it takes to use the built-in module
+    if project["config-header"] and not listed.config_header then
+        table.insert(names, "config_header")
+    end
+    if #names == 0 then
         return {}
     end
     
@@ -103,7 +112,7 @@ function M.load_modules(project, kindler_dir)
     
     diag.info("\n=== Loading Modules ===")
     
-    for _, module_name in ipairs(project.modules.load) do
+    for _, module_name in ipairs(names) do
         local module_table = load_module(module_name, search_paths)
         table.insert(loaded_modules, module_table)
     end

@@ -75,7 +75,8 @@ int main() {
 end
 
 -- Generate config.h
-local function generate_config_h(config, os_hints, compiler, project)
+local function generate_config_h(config, os_info, compiler, project)
+    local os_hints = os_info.hints
     local lines = {}
     local function add(line)
         table.insert(lines, line or "")
@@ -89,10 +90,10 @@ local function generate_config_h(config, os_hints, compiler, project)
     -- Platform defines
     if config.platform == "auto" then
         add("/* Platform */")
-        local os_name = os_hints.name:upper():gsub("%-", "_")
+        local os_name = os_info.name:upper():gsub("%-", "_")
         add("#define OS_" .. os_name .. " 1")
         
-        local arch = os_hints.arch:upper():gsub("%-", "_")
+        local arch = os_info.arch:upper():gsub("%-", "_")
         add("#define ARCH_" .. arch .. " 1")
         add()
     end
@@ -174,12 +175,12 @@ local function post_parse_hook(context)
     local f = io.open(output_file, "r")
     if f then
         f:close()
-        diag.warn("W407", "file: " .. output_file)
+        diag.warn("W406", "file: " .. output_file)
     end
     
     local content = generate_config_h(
         config,
-        context.cache.os.hints,
+        context.cache.os,
         context.compiler,
         context.project
     )

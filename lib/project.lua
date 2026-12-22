@@ -3,7 +3,13 @@
 
 local ucl = require("lib.ucl")
 local diag = require("lib.diagnostics")
+local conditions = require("lib.conditions")
 local M = {}
+
+-- The ISO standard behind a GNU dialect: gnu11 -> c11, gnu++17 -> c++17
+function M.base_lang(lang)
+    return (lang:gsub("^gnu", "c"))
+end
 
 -- Default values for optional fields
 local DEFAULTS = {
@@ -34,13 +40,20 @@ local DEFAULTS = {
     },
 }
 
+local function copy(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for k, v in pairs(value) do out[k] = copy(v) end
+    return out
+end
+
 -- Apply defaults to a table
 local function apply_defaults(tbl, defaults)
-    if not tbl then return defaults end
+    if not tbl then return copy(defaults) end
     
     for key, default_value in pairs(defaults) do
         if tbl[key] == nil then
-            tbl[key] = default_value
+            tbl[key] = copy(default_value)
         elseif type(default_value) == "table" and type(tbl[key]) == "table" then
             tbl[key] = apply_defaults(tbl[key], default_value)
         end
@@ -72,9 +85,17 @@ local function validate_project(proj)
         ["c++98"] = true, ["c++03"] = true, ["c++11"] = true, ["c++14"] = true,
         ["c++17"] = true, ["c++20"] = true,
     }
-    if not valid_langs[proj.project.lang] then
-        diag.error("E110", "lang = \"" .. proj.project.lang .. "\"")
+    for _, gnu in ipairs({"gnu89", "gnu99", "gnu11", "gnu17", "gnu++98", "gnu++03",
+                          "gnu++11", "gnu++14", "gnu++17", "gnu++20"}) do
+        valid_langs[gnu] = true
     end
+    local function check_lang(lang)
+        if lang ~= nil and not valid_langs[lang] then
+            diag.error("E110", "lang = \"" .. tostring(lang) .. "\"")
+        end
+    end
+    check_lang(proj.project.lang)
+    check_lang(proj.project["c-lang"])
     
     -- Validate export-default if present
     if proj.project["export-default"] then
@@ -84,21 +105,43 @@ local function validate_project(proj)
         end
     end
     
-    -- Check build section exists
-    if not proj.build then
-        diag.error("E106")
+    local function check_sources(section, where)
+        if type(section.sources) ~= "table" or #section.sources == 0 then
+            diag.error("E109", where)
+        end
     end
     
-    -- Check build.sources
-    if not proj.build.sources or type(proj.build.sources) ~= "table" or #proj.build.sources == 0 then
-        diag.error("E109")
-    end
-    
-    -- Validate build.type if present
-    if proj.build.type then
+    if proj.target then
+        -- build{} only carries shared settings here
+        for _, field in ipairs({"sources", "output", "type"}) do
+            if proj.build[field] ~= nil then
+                diag.error("E113", "build." .. field)
+            end
+        end
+        local meta = ucl.object_meta(proj.target)
+        if not meta or #meta.keys == 0 then
+            diag.error("E106", "target must be written: target \"name\" { ... }")
+        end
+        for _, name in ipairs(meta.keys) do
+            local t = proj.target[name]
+            if not ucl.object_meta(t) then
+                diag.error("E106", "target must be written: target \"name\" { ... }")
+            end
+            local valid_types = {executable = true, static = true, shared = true, interface = true}
+            if t.type and not valid_types[t.type] then
+                diag.error("E112", "target " .. name .. ": type = \"" .. tostring(t.type) .. "\"")
+            end
+            if t.type ~= "interface" then
+                check_sources(t, "target " .. name)
+            end
+            check_lang(t.lang)
+            check_lang(t["c-lang"])
+        end
+    else
+        check_sources(proj.build)
         local valid_types = {executable = true, static = true, shared = true}
         if not valid_types[proj.build.type] then
-            diag.error("E112", "type = \"" .. proj.build.type .. "\"")
+            diag.error("E112", "type = \"" .. tostring(proj.build.type) .. "\"")
         end
     end
     
@@ -119,10 +162,38 @@ end
 local function generate_warnings(proj, cache_data)
     -- Check for unknown fields (simple top-level check)
     local known_project_fields = {name = true, lang = true, version = true, description = true,
-                                  ["export-default"] = true, compiler = true}
+                                  ["export-default"] = true, compiler = true, ["c-lang"] = true}
     for key, _ in pairs(proj.project) do
         if not known_project_fields[key] then
             diag.warn("W102", "field: " .. key)
+        end
+    end
+    
+    local known_sections = {project = true, options = true, dependencies = true, build = true, target = true,
+                            config = true, install = true, modules = true, ["config-header"] = true}
+    for key, _ in pairs(proj) do
+        -- a loaded module may define its own section
+        if not known_sections[key] and not proj.modules then
+            diag.warn("W104", "section: " .. key)
+        end
+    end
+    
+    local known_build_fields = {}
+    for field in ("sources output type abi includes defines cflags ldflags requires links install lang c-lang "
+                  .. "public-includes public-defines"):gmatch("%S+") do
+        known_build_fields[field] = true
+    end
+    local sections = {{name = "build", body = proj.build}}
+    if proj.target then
+        for _, name in ipairs(ucl.object_meta(proj.target).keys) do
+            table.insert(sections, {name = "target " .. name, body = proj.target[name]})
+        end
+    end
+    for _, section in ipairs(sections) do
+        for key, _ in pairs(section.body) do
+            if not known_build_fields[key] then
+                diag.warn("W103", section.name .. "." .. key)
+            end
         end
     end
     
@@ -148,7 +219,7 @@ local function generate_warnings(proj, cache_data)
     if compiler and compiler.hints and compiler.hints.languages then
         local lang_supported = false
         for _, lang in ipairs(compiler.hints.languages) do
-            if lang == proj.project.lang then
+            if lang == M.base_lang(proj.project.lang) then
                 lang_supported = true
                 break
             end
@@ -159,22 +230,16 @@ local function generate_warnings(proj, cache_data)
         end
     end
     
-    -- Check if source files exist
-    if proj.build.sources then
-        for _, src in ipairs(proj.build.sources) do
+    -- Check that source files exist and are listed once
+    for _, section in ipairs(sections) do
+        local seen = {}
+        for _, src in ipairs(section.body.sources or {}) do
             local f = io.open(src, "r")
             if not f then
                 diag.warn("E401", "file: " .. src)
             else
                 f:close()
             end
-        end
-    end
-    
-    -- Check for duplicate sources
-    if proj.build.sources then
-        local seen = {}
-        for _, src in ipairs(proj.build.sources) do
             if seen[src] then
                 diag.warn("W111", "file: " .. src)
             end
@@ -240,8 +305,8 @@ local function find_project_file(dir)
     return files[1]
 end
 
--- Load and parse project file
-function M.load(path, cache_data)
+-- Parse a project file without evaluating it
+function M.parse(path)
     -- If no path specified, try to find one
     if not path then
         path = find_project_file()
@@ -267,9 +332,43 @@ function M.load(path, cache_data)
         diag.error("E104", "file: " .. path)
     end
     
+    return proj, path
+end
+
+-- Load a project file: parse, settle options, resolve conditionals, apply
+-- defaults, validate. option_values holds -Dname=value from the command line.
+function M.load(path, cache_data, option_values)
+    local proj
+    proj, path = M.parse(path)
+    
+    local values, decls, order = conditions.resolve_options(proj, option_values)
+    
+    -- The compiler is itself a fact, so it has to be settled first.
+    local compiler_name = type(proj.project) == "table" and proj.project.compiler
+    if not (compiler_name and cache_data.compilers[compiler_name]) then
+        compiler_name = compiler_name or cache_data.default_compiler
+    end
+    conditions.apply(proj, conditions.build_facts(cache_data, compiler_name, values), decls)
+    if (proj.project and proj.project.compiler or cache_data.default_compiler) ~= compiler_name then
+        diag.error("E123", "project.compiler cannot be set by a condition")
+    end
+    
+    local summary = {}
+    for _, name in ipairs(order) do
+        table.insert(summary, name .. "=" .. tostring(values[name]))
+    end
+    
+    if not proj.build and not proj.target then
+        diag.error("E106")
+    end
+    if proj.target then
+        proj.build = proj.build or {}
+    else
+        proj.build = apply_defaults(proj.build, DEFAULTS.build)
+    end
+    
     -- Apply defaults
     proj.project = apply_defaults(proj.project, DEFAULTS.project)
-    proj.build = apply_defaults(proj.build, DEFAULTS.build)
     
     if proj.dependencies then
         proj.dependencies = apply_defaults(proj.dependencies, DEFAULTS.dependencies)
@@ -281,11 +380,11 @@ function M.load(path, cache_data)
     
     -- Apply default config if none specified
     if not proj.config then
-        proj.config = DEFAULTS.config
+        proj.config = copy(DEFAULTS.config)
     end
     
     -- Set default output name if not specified
-    if not proj.build.output then
+    if not proj.target and not proj.build.output then
         proj.build.output = proj.project.name
     end
     
@@ -295,7 +394,8 @@ function M.load(path, cache_data)
     -- Generate warnings
     generate_warnings(proj, cache_data)
     
-    return proj
+    proj._options = table.concat(summary, " ")
+    return proj, path
 end
 
 -- Get the compiler to use for this project
@@ -323,6 +423,21 @@ function M.get_language_driver(proj, compiler)
     local driver_key = lang .. ".driver"
     local driver = hints[driver_key]
     
+    -- GNU dialects are the ISO standard's entry with -std=gnuXX. Compilers
+    -- without them (MIPSpro) get the plain standard.
+    if not driver and lang:match("^gnu") then
+        local base = M.base_lang(lang)
+        driver = hints[base .. ".driver"]
+        if driver then
+            local flags = hints[base .. ".flags"] or ""
+            local gnu, count = flags:gsub("%-std=c", "-std=gnu")
+            if count == 0 then
+                diag.warn("W302", "no " .. lang .. " mode, using " .. base)
+            end
+            return driver, gnu
+        end
+    end
+    
     if not driver then
         diag.error("E305", "language: " .. lang)
     end
@@ -341,6 +456,17 @@ function M.dump(proj)
     print("Language: " .. proj.project.lang)
     print("Version: " .. (proj.project.version or "(not set)"))
     print("Export: " .. proj.project["export-default"])
+    
+    if proj.target then
+        for _, name in ipairs(ucl.object_meta(proj.target).keys) do
+            local t = proj.target[name]
+            print("\n=== Target " .. name .. " (" .. (t.type or "executable") .. ") ===")
+            for _, src in ipairs(t.sources or {}) do
+                print("  - " .. src)
+            end
+        end
+        return
+    end
     
     print("\n=== Build ===")
     print("Output: " .. proj.build.output)

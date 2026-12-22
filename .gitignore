@@ -14,6 +14,9 @@ build.ninja
 *.ninja
 *.mk
 
+# Object files of multi-target projects
+kindler-obj/
+
 # Test artifacts
 tests/output/
 tests/tmp/

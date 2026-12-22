@@ -81,8 +81,13 @@ local DIAGNOSTICS = {
     },
     E112 = {
         message = "Invalid build type",
-        explanation = "build.type must be executable, static, or shared",
+        explanation = "type must be executable, static, or shared (or interface, inside a target)",
         suggestion = "Set type to: executable, static, or shared",
+    },
+    E113 = {
+        message = "build cannot describe a target when target blocks exist",
+        explanation = "With target blocks, build only holds settings shared by all of them",
+        suggestion = "Move sources, output and type from build into a target block",
     },
     E114 = {
         message = "Empty sources list",
@@ -98,6 +103,46 @@ local DIAGNOSTICS = {
         message = "install.libdir cannot be manually specified",
         explanation = "Library directory is automatically determined from OS hints and ABI",
         suggestion = "Remove libdir field from install section",
+    },
+    E117 = {
+        message = "Cannot link to target",
+        explanation = "links must name library targets declared in this project",
+        suggestion = "Check the name, or use requires for libraries from outside the project",
+    },
+    E118 = {
+        message = "Targets link to each other in a cycle",
+        explanation = "A target's links lead back to itself",
+        suggestion = "Move the shared code into a third library target",
+    },
+    E119 = {
+        message = "C++ source in a C target",
+        explanation = "The target's lang is a C standard but it lists a C++ file",
+        suggestion = "Set lang to a C++ standard, and project.c-lang for the C files beside it",
+    },
+    E120 = {
+        message = "Invalid options section",
+        explanation = "An option declaration is malformed",
+        suggestion = "Use: options { tls { type = \"bool\"; default = true; } }",
+    },
+    E121 = {
+        message = "Invalid option value",
+        explanation = "The value does not fit the option's declared type",
+        suggestion = "Run: kindler.lua options",
+    },
+    E122 = {
+        message = "Unknown option",
+        explanation = "The option is not declared in the project's options section",
+        suggestion = "Run: kindler.lua options",
+    },
+    E123 = {
+        message = "Invalid condition",
+        explanation = "A when or switch block cannot be understood",
+        suggestion = "Facts: os, os.version, family, arch, compiler, compiler.version, option.<name>",
+    },
+    E124 = {
+        message = "Import failed",
+        explanation = "The Meson or CMake project could not be converted",
+        suggestion = "Check the details, or write the .kindler file by hand",
     },
     
     -- E2XX: Module Errors
@@ -125,6 +170,11 @@ local DIAGNOSTICS = {
         message = "Module hook function failed",
         explanation = "A module's hook function raised an error during execution",
         suggestion = "Check module code for errors",
+    },
+    E206 = {
+        message = "Module registers an unknown hook",
+        explanation = "A name in the module's hooks list is not a Kindler hook",
+        suggestion = "Use: pre-parse, post-parse, pre-generate, or post-generate",
     },
     
     -- E3XX: Host/Compiler Problems
@@ -168,6 +218,11 @@ local DIAGNOSTICS = {
         explanation = "Operating system is not recognized by Kindler",
         suggestion = "Report this OS to Kindler project for hint addition",
     },
+    E310 = {
+        message = "Cannot detect operating system",
+        explanation = "The uname command failed",
+        suggestion = "Ensure uname is in PATH",
+    },
     
     -- E4XX: Project Integrity Problems
     E401 = {
@@ -195,6 +250,11 @@ local DIAGNOSTICS = {
         explanation = "Found library but version doesn't meet constraint",
         suggestion = "Upgrade library, relax version constraint, or use different library",
     },
+    E406 = {
+        message = "Configuration not found",
+        explanation = "The requested configuration is not in the config section",
+        suggestion = "Check the name given to --config",
+    },
     E407 = {
         message = "Clock skew detected",
         explanation = "A file has a timestamp in the future",
@@ -213,8 +273,13 @@ local DIAGNOSTICS = {
         suggestion = "Check for typos or remove if not needed",
     },
     W103 = {
-        message = "Unknown field in build section",
-        explanation = "Build section contains an unrecognized field (ignored)",
+        message = "Unknown field in build or target section",
+        explanation = "Section contains an unrecognized field (ignored)",
+        suggestion = "Check for typos or remove if not needed",
+    },
+    W104 = {
+        message = "Unknown section",
+        explanation = "The project file contains an unrecognized section (ignored)",
         suggestion = "Check for typos or remove if not needed",
     },
     W105 = {
@@ -236,6 +301,11 @@ local DIAGNOSTICS = {
         message = "Source file extension doesn't match language",
         explanation = "File extension doesn't match specified language (e.g., .cpp with lang=c99)",
         suggestion = "Verify language setting and source file extensions are correct",
+    },
+    W113 = {
+        message = "Unrecognized OS name in condition",
+        explanation = "The condition compares os with a name Kindler does not know, so it may never match",
+        suggestion = "Known names include linux, freebsd, netbsd, openbsd, irix, solaris, macos, windows",
     },
     
     -- W2XX: Module Warnings

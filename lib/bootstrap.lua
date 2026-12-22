@@ -74,6 +74,46 @@ local function get_compiler_version(path, version_flag)
     }
 end
 
+-- Load the hints for one compiler, or nil with the reason
+local function load_compiler_hints(compiler_name, kindler_dir)
+    local chunk, err = loadfile(kindler_dir .. "/hints/compiler/" .. compiler_name .. ".lua")
+    if not chunk then
+        return nil, "couldn't load hints for " .. compiler_name .. ": " .. tostring(err)
+    end
+    local ok, hints = pcall(chunk)
+    if not ok then
+        return nil, "error in hints for " .. compiler_name .. ": " .. tostring(hints)
+    end
+    hints = hints[compiler_name] or hints
+    if not hints["compiler.drivers"] then
+        return nil, "no drivers for: " .. compiler_name
+    end
+    return hints
+end
+
+local function load_os_hints(os_name, kindler_dir)
+    local chunk, err = loadfile(kindler_dir .. "/hints/os/" .. os_name .. ".lua")
+    if not chunk then return nil, err end
+    local ok, hints = pcall(chunk)
+    if not ok then return nil, hints end
+    return hints[os_name] or hints
+end
+
+-- Replace the hints stored in a cache with the installed ones, so upgrading
+-- Kindler does not need a re-bootstrap. Detected facts are left alone.
+function M.refresh_hints(cache_data, kindler_dir)
+    local os_hints = load_os_hints(cache_data.os.name, kindler_dir)
+    if os_hints then cache_data.os.hints = os_hints end
+    for name, compiler in pairs(cache_data.compilers) do
+        local hints = load_compiler_hints(name, kindler_dir)
+        if hints then
+            compiler.hints = hints
+            compiler.drivers = hints["compiler.drivers"]
+        end
+    end
+    return cache_data
+end
+
 -- Detect compilers based on OS hints
 local function detect_compilers(os_hints, kindler_dir)
     if not os_hints or not os_hints.compilers then
@@ -83,34 +123,10 @@ local function detect_compilers(os_hints, kindler_dir)
     local found = {}
     
     for _, compiler_name in ipairs(os_hints.compilers) do
-        -- Load compiler hints
-        local hints_path = kindler_dir .. "/hints/compiler/" .. compiler_name .. ".lua"
-        
-        local f = io.open(hints_path, "r")
-        if not f then
-            diag.warn("W307", "missing hints for: " .. compiler_name)
-            goto continue
-        end
-        f:close()
-        
-        local chunk, err = loadfile(hints_path)
-        if not chunk then
-            diag.warn("W307", "couldn't load hints for " .. compiler_name .. ": " .. tostring(err))
-            goto continue
-        end
-        
-        local ok, compiler_hints = pcall(chunk)
-        if not ok then
-            diag.warn("W307", "error in hints for " .. compiler_name .. ": " .. tostring(compiler_hints))
-            goto continue
-        end
-        
-        -- Get the hints table
-        compiler_hints = compiler_hints[compiler_name] or compiler_hints
-        
-        if not compiler_hints["compiler.drivers"] then
-            diag.warn("W307", "no drivers for: " .. compiler_name)
-            goto continue
+        local compiler_hints, err = load_compiler_hints(compiler_name, kindler_dir)
+        if not compiler_hints then
+            diag.warn("W307", err)
+            compiler_hints = { ["compiler.drivers"] = {} }
         end
         
         -- Try each driver path
@@ -133,8 +149,6 @@ local function detect_compilers(os_hints, kindler_dir)
                 break
             end
         end
-        
-        ::continue::
     end
     
     if next(found) == nil then
@@ -145,13 +159,15 @@ local function detect_compilers(os_hints, kindler_dir)
 end
 
 -- Interactive OS detection
-local function interactive_detect_os()
+local function interactive_detect_os(auto)
     diag.info("\n=== Kindler Bootstrap ===")
     diag.info("\nDetecting operating system...")
     
     local os_info = detect_os()
     
     diag.info("Detected: " .. os_info.uname_s .. " " .. os_info.version .. " (" .. os_info.arch .. ")")
+    
+    if auto then return os_info end
     
     io.write("Is this correct? [Y/n]: ")
     io.flush()
@@ -165,19 +181,21 @@ local function interactive_detect_os()
 end
 
 -- Interactive compiler selection
-local function interactive_select_compiler(compilers)
+local function interactive_select_compiler(compilers, preference, auto)
     diag.info("\nFound compilers:")
     
     local compiler_list = {}
     local idx = 1
-    for name, info in pairs(compilers) do
-        table.insert(compiler_list, {name = name, info = info})
-        local drivers = table.concat(info.drivers or {info.path}, ", ")
-        diag.info(string.format("  %d) %s %s (%s)", idx, name, info.version, drivers))
-        idx = idx + 1
+    for _, name in ipairs(preference) do
+        local info = compilers[name]
+        if info then
+            table.insert(compiler_list, {name = name, info = info})
+            diag.info(string.format("  %d) %s %s (%s)", idx, name, info.version, info.path))
+            idx = idx + 1
+        end
     end
     
-    if #compiler_list == 1 then
+    if auto or #compiler_list == 1 then
         diag.info("\nUsing: " .. compiler_list[1].name)
         return compiler_list[1].name, compiler_list[1].info
     end
@@ -195,38 +213,22 @@ local function interactive_select_compiler(compilers)
     return compiler_list[num].name, compiler_list[num].info
 end
 
--- Full interactive bootstrap
-function M.bootstrap_interactive(kindler_dir)
-    -- Detect OS
-    local os_info = interactive_detect_os()
+-- Full bootstrap. With auto set, nothing is asked: the detected OS is trusted
+-- and the first compiler found in the OS hints' order becomes the default.
+function M.bootstrap(kindler_dir, auto)
+    local os_info = interactive_detect_os(auto)
     
-    -- Load OS hints
-    local hints_path = kindler_dir .. "/hints/os/" .. os_info.name .. ".lua"
-    local f = io.open(hints_path, "r")
-    if not f then
-        diag.error("E308", "no hints for: " .. os_info.name)
+    local os_hints, err = load_os_hints(os_info.name, kindler_dir)
+    if not os_hints then
+        diag.error("E308", "no usable hints for " .. os_info.name .. ": " .. tostring(err))
     end
-    f:close()
-    
-    local chunk, err = loadfile(hints_path)
-    if not chunk then
-        diag.fatal("couldn't load OS hints: " .. tostring(err))
-    end
-    
-    local ok, os_hints = pcall(chunk)
-    if not ok then
-        diag.fatal("error in OS hints: " .. tostring(os_hints))
-    end
-    
-    -- Get the hints table
-    os_hints = os_hints[os_info.name] or os_hints
     
     -- Detect compilers
     diag.info("\nScanning for compilers...")
     local compilers = detect_compilers(os_hints, kindler_dir)
     
     -- Select default compiler
-    local default_compiler, compiler_info = interactive_select_compiler(compilers)
+    local default_compiler, compiler_info = interactive_select_compiler(compilers, os_hints.compilers, auto)
     
     -- Build cache structure
     local cache = {

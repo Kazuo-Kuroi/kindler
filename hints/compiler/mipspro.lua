@@ -23,6 +23,7 @@ return {
         inline_keyword = "__inline",
         warning_flags = "-fullwarn",
         shared_link_flags = "-shared",
+        soname_flag = "-soname",
         uses_ranlib = "no",
         rpath_flag = "-rpath",  -- Note: may need both -rpath and -Wl,-rpath
         lib_order = "strict",

@@ -15,6 +15,8 @@ local function serialize(tbl, indent)
         local key
         if type(k) == "string" and k:match("^[%a_][%w_]*$") then
             key = k
+        elseif type(k) == "number" then
+            key = "[" .. tostring(k) .. "]"
         else
             key = "[" .. string.format("%q", tostring(k)) .. "]"
         end
